@@ -421,7 +421,7 @@ function App() {
 
   function renderContainerCard(container: Container) {
     return <div key={container.id}>
-      <ContainerCard container={container} clients={clients} runtimeCanManage={!!runtimeStatus?.can_manage_vpn} onStart={() => void operateInterface(container.id, 'start')} onStop={() => void operateInterface(container.id, 'stop')} onEdit={() => beginAwgEdit(container)} onProvisionKey={() => void provisionServerKey(container.id)} onProvisionHeaderKey={() => void provisionAwgHeaderProtectionKey(container.id)} onAdd={() => {
+      <ContainerCard container={container} clients={clients} runtimeCanManage={!!runtimeStatus?.can_manage_vpn} runtimeMode={runtimeStatus?.mode ?? 'preview'} onStart={() => void operateInterface(container.id, 'start')} onStop={() => void operateInterface(container.id, 'stop')} onEdit={() => beginAwgEdit(container)} onProvisionKey={() => void provisionServerKey(container.id)} onProvisionHeaderKey={() => void provisionAwgHeaderProtectionKey(container.id)} onAdd={() => {
         setClientFormFor(clientFormFor === container.id ? null : container.id);
         setClientName(''); setClientNote(''); setClientExpiresAt(''); setClientTrafficLimitGb('0');
       }} />
@@ -579,13 +579,13 @@ function App() {
   );
 }
 
-function ContainerCard({ container, clients, runtimeCanManage, onStart, onStop, onAdd, onEdit, onProvisionKey, onProvisionHeaderKey }: { container: Container; clients: Client[]; runtimeCanManage: boolean; onStart: () => void; onStop: () => void; onAdd: () => void; onEdit: () => void; onProvisionKey: () => void; onProvisionHeaderKey: () => void }) {
+function ContainerCard({ container, clients, runtimeCanManage, runtimeMode, onStart, onStop, onAdd, onEdit, onProvisionKey, onProvisionHeaderKey }: { container: Container; clients: Client[]; runtimeCanManage: boolean; runtimeMode: string; onStart: () => void; onStop: () => void; onAdd: () => void; onEdit: () => void; onProvisionKey: () => void; onProvisionHeaderKey: () => void }) {
   const related = clients.filter(client => client.container_id === container.id);
   let awg: Partial<AwgSettings> = {};
   try { awg = JSON.parse(container.awg_settings_json || '{}') as Partial<AwgSettings>; } catch {}
   const profileStopped = (container.status === 'preview' || container.status === 'stopped') && !container.runtime_operation;
   const canAddClient = profileStopped || (
-    container.status === 'running' && !container.runtime_operation && runtimeCanManage &&
+    container.status === 'running' && !container.runtime_operation && runtimeMode === 'host' && runtimeCanManage &&
     (container.protocol === 'wireguard' || container.protocol === 'amnezia-awg')
   );
   const stateLabel = container.status === 'running' && container.runtime_operation
@@ -595,7 +595,7 @@ function ContainerCard({ container, clients, runtimeCanManage, onStart, onStop, 
         : container.status.toUpperCase();
   return <article className="container-card">
     <div className="container-top"><div><b>{container.name}</b><span className="protocol-tag">{protocolNames[container.protocol] ?? container.protocol}</span></div><span className={`preview-tag ${container.runtime_operation ? 'status-starting' : container.status === 'running' ? 'status-running' : container.status === 'error' ? 'status-error' : ''}`}>{stateLabel}</span></div>
-    {container.status === 'running' && <p className="muted small-note">{runtimeCanManage ? 'Новые WireGuard / AmneziaWG peer добавляются сразу без перезапуска; отзыв доступа тоже применяется live. Истечение срока синхронизируется автоматически.' : 'Для live-изменения peer требуется включённый Linux Host Runtime с разрешёнными операциями.'}</p>}
+    {container.status === 'running' && <p className="muted small-note">{runtimeMode === 'host' && runtimeCanManage ? 'Новые WireGuard / AmneziaWG peer добавляются сразу без перезапуска; отзыв доступа тоже применяется live. Истечение срока синхронизируется автоматически.' : runtimeMode === 'docker' && runtimeCanManage ? 'VPN работает в отдельном Docker-контейнере. Для добавления или отзыва peer останови профиль, измени список устройств и запусти его снова. Автоматическая политика истечения пока работает только в Host Runtime.' : 'Для live-изменения peer требуется включённый Linux Host Runtime с разрешёнными операциями.'}</p>}
     <div className="container-meta"><span>⌖ {container.endpoint}:{container.listen_port}/{container.transport}</span><span>▦ {container.subnet}</span><span>DNS {container.dns}</span><span>MTU {container.mtu}</span></div>
     {container.protocol === 'amnezia-awg' && <div className="awg-summary"><span>AWG {awg.version ?? '—'}</span><span>Jc {awg.jc ?? '—'}</span><span>Junk {awg.jmin ?? '—'}–{awg.jmax ?? '—'} B</span><span>Headers {[awg.h1,awg.h2,awg.h3,awg.h4].filter(Boolean).length}/4</span></div>}
     {container.protocol === 'amnezia-awg' && awg.version === '3.1' && <div className="server-key-row"><small>HEADER PROTECTION</small>{container.awg_header_protection_key_configured ? <span className="status-enabled">● Ключ создан · зашифрован</span> : [awg.s1,awg.s2,awg.s3,awg.s4].every(value => typeof value === 'number' && value >= 12) ? <button className="secondary compact" disabled={!profileStopped} onClick={onProvisionHeaderKey}>＋ Создать HeaderProtectionKey</button> : <span className="muted">Для ключа установи S1–S4 ≥ 12 и сохрани профиль</span>}</div>}
