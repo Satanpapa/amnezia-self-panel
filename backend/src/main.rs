@@ -164,7 +164,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 async fn reconcile_running_host_interfaces(
     state: &AppState,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    if state.runtime.status().await.mode != "host" {
+    let runtime_mode = state.runtime.status().await.mode;
+    if runtime_mode != "host" && runtime_mode != "docker" {
         return Ok(());
     }
 
@@ -194,7 +195,7 @@ async fn reconcile_running_host_interfaces(
                     tracing::warn!(
                         container_id = %profile_id,
                         interface_name = %interface_name,
-                        "Persisted VPN status was running, but the Linux interface is absent; profile marked for recovery"
+                        "Persisted VPN status was running, but the managed VPN interface/container is absent; profile marked for recovery"
                     );
                 }
             }
@@ -203,7 +204,7 @@ async fn reconcile_running_host_interfaces(
                     container_id = %profile_id,
                     interface_name = %interface_name,
                     error,
-                    "Could not verify Linux interface state during startup; persisted status was left unchanged"
+                    "Could not verify managed VPN interface/container state during startup; persisted status was left unchanged"
                 );
             }
         }
