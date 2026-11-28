@@ -40,6 +40,14 @@ async fn all_sqlite_migrations_apply_to_a_fresh_database() {
     .expect("client IP allocation triggers should exist");
     assert_eq!(client_ip_trigger_count, 2);
 
+    let panel_settings_table: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'panel_settings'"
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("panel settings table should exist");
+    assert_eq!(panel_settings_table, 1);
+
     let login_throttle_table: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'auth_login_attempts'"
     )
