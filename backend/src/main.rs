@@ -19,6 +19,22 @@ use crate::{
     state::AppState,
 };
 
+fn read_master_key_env(
+    variable: &str,
+) -> Result<Option<Zeroizing<[u8; 32]>>, Box<dyn std::error::Error>> {
+    let Ok(value) = env::var(variable) else {
+        return Ok(None);
+    };
+    let value = Zeroizing::new(value);
+    let decoded = Zeroizing::new(
+        hex::decode(value.trim())
+            .map_err(|_| format!("{variable} must be exactly 64 hexadecimal characters"))?
+    );
+    let key: [u8; 32] = decoded.as_slice().try_into()
+        .map_err(|_| format!("{variable} must be exactly 64 hexadecimal characters"))?;
+    Ok(Some(Zeroizing::new(key)))
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     dotenvy::dotenv().ok();
@@ -55,17 +71,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(other) => return Err(format!("Unsupported RUNTIME_MODE '{other}'. Use 'preview', 'host' or 'docker'.").into()),
     };
 
-    let wireguard_master_key = match env::var("WIREGUARD_MASTER_KEY") {
-        Ok(value) => {
-            // Keep the environment-value copy, decoded bytes, and long-lived key in zeroizing containers.
-            let value = Zeroizing::new(value);
-            let decoded = Zeroizing::new(hex::decode(value.trim())?);
-            let key: [u8; 32] = decoded.as_slice().try_into()
-                .map_err(|_| "WIREGUARD_MASTER_KEY must be exactly 64 hexadecimal characters")?;
-            Some(Arc::new(Zeroizing::new(key)))
+    let wireguard_master_key = read_master_key_env("WIREGUARD_MASTER_KEY")?;
+    let previous_master_key = read_master_key_env("WIREGUARD_MASTER_KEY_OLD")?;
+    if previous_master_key.is_some() && wireguard_master_key.is_none() {
+        return Err("WIREGUARD_MASTER_KEY_OLD requires WIREGUARD_MASTER_KEY".into());
+    }
+    if let Some(new_key) = wireguard_master_key.as_deref() {
+        let counts = security::master_key_rotation::ensure_master_key_fingerprint(
+            &pool,
+            previous_master_key.as_deref(),
+            new_key,
+        ).await?;
+        if counts.private_keys + counts.preshared_keys + counts.header_protection_keys > 0 {
+            tracing::info!(
+                private_keys = counts.private_keys,
+                preshared_keys = counts.preshared_keys,
+                header_protection_keys = counts.header_protection_keys,
+                "Re-encrypted stored VPN secrets with the configured WireGuard master key"
+            );
         }
-        Err(_) => None,
-    };
+    }
+    let wireguard_master_key = wireguard_master_key.map(Arc::new);
 
     let state = AppState {
         pool,
