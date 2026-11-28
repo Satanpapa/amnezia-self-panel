@@ -66,6 +66,10 @@ pub async fn ensure_master_key_fingerprint(
         if old_key != new_key {
             counts = rewrap_encrypted_material(&mut tx, old_key, new_key).await?;
         }
+    } else if stored_fingerprint.is_none() {
+        // On legacy installs without a fingerprint, verify that the proposed
+        // key can decrypt all existing secrets before recording it as current.
+        verify_encrypted_material(&mut tx, new_key).await?;
     }
 
     sqlx::query(
@@ -106,6 +110,49 @@ pub async fn ensure_master_key_fingerprint(
 
     tx.commit().await?;
     Ok(counts)
+}
+
+async fn verify_encrypted_material(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    key: &[u8; 32],
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let server_rows = sqlx::query(
+        "SELECT wireguard_server_private_key_encrypted
+         FROM protocol_containers
+         WHERE wireguard_server_private_key_encrypted IS NOT NULL"
+    ).fetch_all(&mut **tx).await?;
+    for row in server_rows {
+        let encrypted: Vec<u8> = row.try_get("wireguard_server_private_key_encrypted")?;
+        let _plaintext = decrypt_private_key(key, &encrypted).map_err(crypto_error)?;
+    }
+
+    let client_rows = sqlx::query(
+        "SELECT wireguard_private_key_encrypted
+         FROM clients WHERE wireguard_private_key_encrypted IS NOT NULL"
+    ).fetch_all(&mut **tx).await?;
+    for row in client_rows {
+        let encrypted: Vec<u8> = row.try_get("wireguard_private_key_encrypted")?;
+        let _plaintext = decrypt_private_key(key, &encrypted).map_err(crypto_error)?;
+    }
+
+    let psk_rows = sqlx::query(
+        "SELECT wireguard_preshared_key_encrypted
+         FROM clients WHERE wireguard_preshared_key_encrypted IS NOT NULL"
+    ).fetch_all(&mut **tx).await?;
+    for row in psk_rows {
+        let encrypted: Vec<u8> = row.try_get("wireguard_preshared_key_encrypted")?;
+        let _plaintext = decrypt_peer_preshared_key(key, &encrypted).map_err(crypto_error)?;
+    }
+
+    let header_rows = sqlx::query(
+        "SELECT awg_header_protection_key_encrypted
+         FROM protocol_containers WHERE awg_header_protection_key_encrypted IS NOT NULL"
+    ).fetch_all(&mut **tx).await?;
+    for row in header_rows {
+        let encrypted: Vec<u8> = row.try_get("awg_header_protection_key_encrypted")?;
+        let _plaintext = decrypt_header_protection_key(key, &encrypted).map_err(crypto_error)?;
+    }
+    Ok(())
 }
 
 async fn rewrap_encrypted_material(
