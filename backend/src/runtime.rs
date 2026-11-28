@@ -127,11 +127,13 @@ impl RuntimeAdapter for PreviewRuntime {
     }
 }
 
-/// Read-only Docker connectivity adapter. This intentionally does not create,
-/// start, stop, or remove containers; those operations will be added only with
-/// protocol-specific validation and lifecycle tests.
+/// Managed Docker runtime. Each VPN profile gets its own bridge-network
+/// container with a single UDP port, a read-only config mount and NET_ADMIN only.
 pub struct DockerRuntime {
     docker: Option<Docker>,
+    storage: HostRuntime,
+    image: String,
+    allow_mutations: bool,
 }
 
 impl DockerRuntime {
@@ -143,43 +145,351 @@ impl DockerRuntime {
                 None
             }
         };
-        Self { docker }
+        let allow_mutations = env::var("DOCKER_RUNTIME_ALLOW_MUTATIONS")
+            .map(|value| value.trim() == "true")
+            .unwrap_or(false);
+        let image = env::var("DOCKER_AWG_IMAGE")
+            .unwrap_or_else(|_| "amnezia-panel/awg:3.1.20260812".into());
+        let mut storage = HostRuntime::new();
+        storage.allow_mutations = allow_mutations;
+        Self { docker, storage, image, allow_mutations }
+    }
+
+    fn container_name(interface_name: &str) -> Result<String, &'static str> {
+        validate_interface_name(interface_name)?;
+        Ok(format!("amnezia-panel-{interface_name}"))
+    }
+
+    fn listen_port_from_config(config: &str) -> Result<u16, &'static str> {
+        let value = config.lines()
+            .find_map(|line| line.trim().strip_prefix("ListenPort").map(str::trim))
+            .and_then(|value| value.strip_prefix('='))
+            .map(str::trim)
+            .ok_or("Generated VPN config does not contain ListenPort")?;
+        let port = value.parse::<u16>()
+            .map_err(|_| "Generated VPN ListenPort is invalid")?;
+        if port == 0 {
+            return Err("Generated VPN ListenPort must be between 1 and 65535");
+        }
+        Ok(port)
+    }
+
+    async fn managed_container_running(
+        &self,
+        interface_name: &str,
+    ) -> Result<Option<bool>, &'static str> {
+        let docker = self.docker.as_ref()
+            .ok_or("Docker daemon is unavailable")?;
+        let name = Self::container_name(interface_name)?;
+        match docker.inspect_container(
+            &name,
+            None::<bollard::query_parameters::InspectContainerOptions>,
+        ).await {
+            Ok(info) => {
+                let labels = info.config.as_ref()
+                    .and_then(|config| config.labels.as_ref());
+                if labels.and_then(|labels| labels.get("com.satanpapa.amnezia-panel.managed")).map(String::as_str) != Some("true")
+                    || labels.and_then(|labels| labels.get("com.satanpapa.amnezia-panel.interface")).map(String::as_str) != Some(interface_name)
+                {
+                    return Err("A container with the managed VPN name exists but does not belong to this panel");
+                }
+                Ok(Some(info.state.as_ref().and_then(|state| state.running).unwrap_or(false)))
+            }
+            Err(bollard::errors::Error::DockerResponseServerError { status_code: 404, .. }) => Ok(None),
+            Err(error) => {
+                tracing::warn!(container = %name, "Could not inspect managed VPN container: {error}");
+                Err("Could not inspect the managed Docker VPN container")
+            }
+        }
+    }
+
+    async fn remove_managed_container(
+        &self,
+        interface_name: &str,
+        force: bool,
+    ) -> Result<(), &'static str> {
+        let docker = self.docker.as_ref()
+            .ok_or("Docker daemon is unavailable")?;
+        let name = Self::container_name(interface_name)?;
+        docker.remove_container(
+            &name,
+            Some(bollard::query_parameters::RemoveContainerOptions {
+                v: false,
+                force,
+                link: false,
+            }),
+        ).await.map_err(|error| {
+            tracing::warn!(container = %name, "Could not remove managed VPN container: {error}");
+            "Could not remove the managed Docker VPN container"
+        })?;
+        Ok(())
+    }
+
+    fn remove_config_file(&self, interface_name: &str) -> Result<(), &'static str> {
+        let path = self.storage.config_path(interface_name)?;
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err("Could not inspect managed Docker VPN config file"),
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err("Managed Docker VPN config path is not a regular file");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if Some(metadata.uid()) != current_effective_uid()
+                || metadata.mode() & 0o077 != 0
+                || metadata.nlink() != 1
+            {
+                return Err("Managed Docker VPN config ownership, permissions or link count are unsafe");
+            }
+        }
+        fs::remove_file(path)
+            .map_err(|_| "Could not remove protected Docker VPN config file")
+    }
+
+    async fn check_image(&self) -> bool {
+        let Some(docker) = &self.docker else { return false; };
+        tokio::time::timeout(Duration::from_secs(5), docker.inspect_image(&self.image))
+            .await
+            .map(|result| result.is_ok())
+            .unwrap_or(false)
     }
 }
 
 #[async_trait]
 impl RuntimeAdapter for DockerRuntime {
     async fn status(&self) -> RuntimeStatus {
-        let Some(docker) = &self.docker else {
+        #[cfg(not(target_os = "linux"))]
+        {
             return RuntimeStatus {
                 mode: "docker",
                 available: false,
                 engine: "docker",
-                message: "Docker socket is unavailable. Check that Docker is installed and the panel process can access its socket.".into(),
+                message: "Docker VPN lifecycle is supported only on Linux hosts.".into(),
                 can_manage_vpn: false,
             };
-        };
-
-        let ping = tokio::time::timeout(Duration::from_secs(3), docker.ping()).await;
-        let (available, message) = match ping {
-            Ok(Ok(_)) => (
-                true,
-                "Docker daemon is reachable. VPN container lifecycle is not enabled yet.".to_string(),
-            ),
-            Ok(Err(error)) => {
-                tracing::warn!("Docker daemon health check failed: {error}");
-                (false, "Docker daemon did not respond. Check its service and socket permissions.".to_string())
-            }
-            Err(_) => (false, "Docker daemon health check timed out after 3 seconds.".to_string()),
-        };
-
-        RuntimeStatus {
-            mode: "docker",
-            available,
-            engine: "docker",
-            message,
-            can_manage_vpn: false,
         }
+
+        #[cfg(target_os = "linux")]
+        {
+            let Some(docker) = &self.docker else {
+                return RuntimeStatus {
+                    mode: "docker",
+                    available: false,
+                    engine: "docker",
+                    message: "Docker socket is unavailable. Check that Docker is installed and the panel process can access its socket.".into(),
+                    can_manage_vpn: false,
+                };
+            };
+
+            let ping = tokio::time::timeout(Duration::from_secs(3), docker.ping()).await;
+            let daemon_ready = matches!(ping, Ok(Ok(_)));
+            if !daemon_ready {
+                return RuntimeStatus {
+                    mode: "docker",
+                    available: false,
+                    engine: "docker",
+                    message: "Docker daemon is unavailable or did not respond within 3 seconds.".into(),
+                    can_manage_vpn: false,
+                };
+            }
+
+            let image_ready = self.check_image().await;
+            let network_ready = has_tun_device()
+                || has_kernel_module("wireguard")
+                || has_kernel_module("amneziawg");
+            let available = image_ready && network_ready;
+            let can_manage = available && self.allow_mutations;
+            let message = if !image_ready {
+                format!("Docker daemon is reachable, but image {} is missing. Build it with docker/amneziawg/README.md.", self.image)
+            } else if !network_ready {
+                "Docker image is ready, but the host has neither /dev/net/tun nor a WireGuard/AmneziaWG kernel module.".to_string()
+            } else if !self.allow_mutations {
+                "Docker and the pinned AmneziaWG image are ready; lifecycle changes are disabled. Set DOCKER_RUNTIME_ALLOW_MUTATIONS=true to enable them.".to_string()
+            } else {
+                "Docker AmneziaWG runtime is ready. Profiles use isolated bridge-network containers with NET_ADMIN only.".to_string()
+            };
+
+            RuntimeStatus {
+                mode: "docker",
+                available,
+                engine: "docker",
+                message,
+                can_manage_vpn: can_manage,
+            }
+        }
+    }
+
+    async fn start_interface(
+        &self,
+        protocol: &str,
+        interface_name: &str,
+        config: Zeroizing<String>,
+    ) -> Result<(), &'static str> {
+        if !self.allow_mutations {
+            return Err("Docker mutations are disabled; set DOCKER_RUNTIME_ALLOW_MUTATIONS=true");
+        }
+        if protocol != "wireguard" && protocol != "amnezia-awg" {
+            return Err("Docker runtime supports only WireGuard and AmneziaWG profiles");
+        }
+        let docker = self.docker.as_ref()
+            .ok_or("Docker daemon is unavailable")?;
+        if !self.check_image().await {
+            return Err("The configured AmneziaWG Docker image is missing; build it from docker/amneziawg/README.md");
+        }
+        if !has_tun_device() && !has_kernel_module("wireguard") && !has_kernel_module("amneziawg") {
+            return Err("Docker host has neither /dev/net/tun nor a WireGuard/AmneziaWG kernel module");
+        }
+
+        let name = Self::container_name(interface_name)?;
+        let port = Self::listen_port_from_config(&config)?;
+        match self.managed_container_running(interface_name).await? {
+            Some(true) => return Err("Managed Docker VPN container is already running"),
+            Some(false) => {
+                self.remove_managed_container(interface_name, false).await?;
+                self.remove_config_file(interface_name)?;
+            }
+            None => self.remove_config_file(interface_name)?,
+        }
+
+        let config_path = self.storage.config_path(interface_name)?;
+        self.storage.write_config_file(&config_path, config.as_bytes())?;
+
+        let container_port = format!("{port}/udp");
+        let mut port_bindings = bollard::models::PortMap::new();
+        port_bindings.insert(container_port.clone(), Some(vec![
+            bollard::models::PortBinding {
+                host_ip: Some("0.0.0.0".into()),
+                host_port: Some(port.to_string()),
+            }
+        ]));
+        let exposed_ports = HashMap::from([(container_port, HashMap::new())]);
+        let labels = HashMap::from([
+            ("com.satanpapa.amnezia-panel.managed".to_string(), "true".to_string()),
+            ("com.satanpapa.amnezia-panel.interface".to_string(), interface_name.to_string()),
+            ("com.satanpapa.amnezia-panel.protocol".to_string(), protocol.to_string()),
+        ]);
+        let mounts = vec![bollard::models::Mount {
+            target: Some("/etc/amnezia-panel/server.conf".into()),
+            source: Some(config_path.to_string_lossy().into_owned()),
+            typ: Some(bollard::models::MountTypeEnum::BIND),
+            read_only: Some(true),
+            ..Default::default()
+        }];
+        let mut host_config = bollard::models::HostConfig::default();
+        host_config.network_mode = Some("bridge".into());
+        host_config.port_bindings = Some(port_bindings);
+        host_config.mounts = Some(mounts);
+        host_config.cap_add = Some(vec!["NET_ADMIN".into()]);
+        host_config.cap_drop = Some(vec!["ALL".into()]);
+        host_config.devices = Some(vec![bollard::models::DeviceMapping {
+            path_on_host: Some("/dev/net/tun".into()),
+            path_in_container: Some("/dev/net/tun".into()),
+            cgroup_permissions: Some("rwm".into()),
+        }]);
+        host_config.memory = Some(512 * 1024 * 1024);
+        host_config.pids_limit = Some(128);
+        host_config.readonly_rootfs = Some(true);
+        host_config.security_opt = Some(vec!["no-new-privileges:true".into()]);
+        host_config.tmpfs = Some(HashMap::from([
+            ("/run".into(), "rw,noexec,nosuid,size=8m".into()),
+            ("/tmp".into(), "rw,noexec,nosuid,size=16m".into()),
+        ]));
+        host_config.restart_policy = Some(bollard::models::RestartPolicy {
+            name: Some(bollard::models::RestartPolicyNameEnum::NO),
+            maximum_retry_count: None,
+        });
+
+        let mut body = bollard::models::ContainerCreateBody::default();
+        body.image = Some(self.image.clone());
+        body.user = Some("0:0".into());
+        body.cmd = Some(vec![
+            protocol.to_string(),
+            "/etc/amnezia-panel/server.conf".into(),
+        ]);
+        body.exposed_ports = Some(exposed_ports);
+        body.labels = Some(labels);
+        body.stop_signal = Some("SIGTERM".into());
+        body.stop_timeout = Some(20);
+        body.host_config = Some(host_config);
+
+        let created = match docker.create_container(
+            Some(bollard::query_parameters::CreateContainerOptions {
+                name: Some(name.clone()),
+                platform: String::new(),
+            }),
+            body,
+        ).await {
+            Ok(created) => created,
+            Err(error) => {
+                tracing::warn!(container = %name, "Could not create managed VPN container: {error}");
+                let _ = self.remove_config_file(interface_name);
+                return Err("Could not create Docker VPN container; check the listen port and daemon logs");
+            }
+        };
+
+        if let Err(error) = docker.start_container(
+            &created.id,
+            None::<bollard::query_parameters::StartContainerOptions>,
+        ).await {
+            tracing::warn!(container = %name, "Could not start managed VPN container: {error}");
+            let _ = docker.remove_container(
+                &created.id,
+                Some(bollard::query_parameters::RemoveContainerOptions { v: false, force: true, link: false }),
+            ).await;
+            let _ = self.remove_config_file(interface_name);
+            return Err("Docker created the VPN container but it could not start; inspect daemon logs");
+        }
+
+        Ok(())
+    }
+
+    async fn stop_interface(
+        &self,
+        protocol: &str,
+        interface_name: &str,
+    ) -> Result<(), &'static str> {
+        if !self.allow_mutations {
+            return Err("Docker mutations are disabled; set DOCKER_RUNTIME_ALLOW_MUTATIONS=true");
+        }
+        if protocol != "wireguard" && protocol != "amnezia-awg" {
+            return Err("Docker runtime supports only WireGuard and AmneziaWG profiles");
+        }
+        let docker = self.docker.as_ref()
+            .ok_or("Docker daemon is unavailable")?;
+        let name = Self::container_name(interface_name)?;
+        match self.managed_container_running(interface_name).await? {
+            Some(true) => {
+                docker.stop_container(
+                    &name,
+                    Some(bollard::query_parameters::StopContainerOptions {
+                        signal: Some("SIGTERM".into()),
+                        t: Some(20),
+                    }),
+                ).await.map_err(|error| {
+                    tracing::warn!(container = %name, "Could not stop managed VPN container cleanly: {error}");
+                    "Could not stop Docker VPN container cleanly"
+                })?;
+                self.remove_managed_container(interface_name, false).await?;
+            }
+            Some(false) => self.remove_managed_container(interface_name, false).await?,
+            None => {}
+        }
+        self.remove_config_file(interface_name)?;
+        Ok(())
+    }
+
+    async fn interface_is_up(
+        &self,
+        protocol: &str,
+        interface_name: &str,
+    ) -> Result<bool, &'static str> {
+        if protocol != "wireguard" && protocol != "amnezia-awg" {
+            return Err("Docker runtime supports only WireGuard and AmneziaWG profiles");
+        }
+        Ok(self.managed_container_running(interface_name).await? == Some(true))
     }
 }
 
