@@ -114,6 +114,8 @@ AmneziaWG profiles are submitted with `awg_settings` when creating an `amnezia-a
 
 For AmneziaWG/WireGuard key provisioning, configure `WIREGUARD_MASTER_KEY` in the backend `.env` as 64 hex characters (32 random bytes). Generate it once with `openssl rand -hex 32`. The backend keeps its copied environment value, decoded bytes, and resident master key in zeroizing wrappers. Back it up securely outside the database: losing it makes encrypted private keys unrecoverable. Do not rotate it without a migration/rewrapping procedure.
 
+**Master-key rotation:** back up the SQLite database and the old key first. Set `WIREGUARD_MASTER_KEY_OLD` to the currently active 64-hex-character key and `WIREGUARD_MASTER_KEY` to a newly generated 64-hex-character key, then start the backend once. Startup verifies the old key against the database fingerprint and atomically re-encrypts server private keys, client private keys, per-client PSKs and AWG HeaderProtectionKeys before updating the fingerprint. If any ciphertext cannot be authenticated, the transaction rolls back and startup fails; the panel does not silently adopt a key that cannot decrypt existing secrets. On installations upgraded from an older version without a fingerprint, the proposed key must first successfully decrypt every existing secret. After a successful startup, remove `WIREGUARD_MASTER_KEY_OLD` from the environment. The database stores only a SHA-256 fingerprint, never either raw key.
+
 The initial admin password must be 12-256 characters. Usernames are 3-32 ASCII letters, digits, underscore or hyphen.
 
 ## Security notes
