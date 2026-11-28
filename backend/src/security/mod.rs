@@ -1,3 +1,4 @@
+pub mod master_key_rotation;
 pub mod password;
 pub mod session;
 
