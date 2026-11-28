@@ -21,7 +21,7 @@ use crate::{
 
 fn read_master_key_env(
     variable: &str,
-) -> Result<Option<Zeroizing<[u8; 32]>>, Box<dyn std::error::Error>> {
+) -> Result<Option<Zeroizing<[u8; 32]>>, Box<dyn std::error::Error + Send + Sync>> {
     let Ok(value) = env::var(variable) else {
         return Ok(None);
     };
@@ -36,7 +36,7 @@ fn read_master_key_env(
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     dotenvy::dotenv().ok();
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
