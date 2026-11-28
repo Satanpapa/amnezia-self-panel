@@ -65,6 +65,8 @@ pub async fn ensure_master_key_fingerprint(
     if let Some(old_key) = old_key {
         if old_key != new_key {
             counts = rewrap_encrypted_material(&mut tx, old_key, new_key).await?;
+        } else if stored_fingerprint.is_none() {
+            verify_encrypted_material(&mut tx, new_key).await?;
         }
     } else if stored_fingerprint.is_none() {
         // On legacy installs without a fingerprint, verify that the proposed
@@ -325,6 +327,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_late_decryption_failure_rolls_back_earlier_rewraps() {
+        let pool = test_pool().await;
+        let old_key = [0x91_u8; 32];
+        let new_key = [0x92_u8; 32];
+        let original_server = encrypt_private_key(&old_key, &[0x93_u8; 32]).unwrap();
+        sqlx::query(
+            "INSERT INTO protocol_containers (id, wireguard_server_private_key_encrypted) VALUES ('server', ?)"
+        ).bind(&original_server).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO clients (id, wireguard_preshared_key_encrypted) VALUES ('bad-client', X'50534B310000')"
+        ).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO panel_settings (key, value) VALUES (?, ?)")
+            .bind(FINGERPRINT_SETTING).bind(fingerprint(&old_key))
+            .execute(&pool).await.unwrap();
+
+        assert!(ensure_master_key_fingerprint(&pool, Some(&old_key), &new_key).await.is_err());
+        let after: Vec<u8> = sqlx::query_scalar(
+            "SELECT wireguard_server_private_key_encrypted FROM protocol_containers WHERE id = 'server'"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(after, original_server);
+        assert_eq!(&*decrypt_private_key(&old_key, &after).unwrap(), &[0x93_u8; 32]);
+        let stored_fingerprint: String = sqlx::query_scalar(
+            "SELECT value FROM panel_settings WHERE key = ?"
+        ).bind(FINGERPRINT_SETTING).fetch_one(&pool).await.unwrap();
+        assert_eq!(stored_fingerprint, fingerprint(&old_key));
+    }
+
+    #[tokio::test]
     async fn wrong_old_key_refuses_rotation_without_mutating_ciphertext() {
         let pool = test_pool().await;
         let old_key = [0x41_u8; 32];
@@ -356,6 +386,25 @@ mod tests {
             .bind(FINGERPRINT_SETTING).bind(fingerprint(&old_key))
             .execute(&pool).await.unwrap();
         assert!(ensure_master_key_fingerprint(&pool, None, &new_key).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn refuses_to_initialize_fingerprint_if_existing_secret_cannot_be_decrypted() {
+        let pool = test_pool().await;
+        let encrypted_with_other_key = encrypt_private_key(&[0x81_u8; 32], &[0x82_u8; 32]).unwrap();
+        sqlx::query(
+            "INSERT INTO protocol_containers (id, wireguard_server_private_key_encrypted) VALUES ('server', ?)"
+        ).bind(&encrypted_with_other_key).execute(&pool).await.unwrap();
+
+        assert!(ensure_master_key_fingerprint(&pool, None, &[0x83_u8; 32]).await.is_err());
+        let fingerprint_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM panel_settings WHERE key = ?"
+        ).bind(FINGERPRINT_SETTING).fetch_one(&pool).await.unwrap();
+        assert_eq!(fingerprint_count, 0);
+        let stored: Vec<u8> = sqlx::query_scalar(
+            "SELECT wireguard_server_private_key_encrypted FROM protocol_containers WHERE id = 'server'"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(stored, encrypted_with_other_key);
     }
 
     #[tokio::test]
