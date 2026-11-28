@@ -43,14 +43,22 @@ async fn audit(
     Ok(())
 }
 
-fn ensure_host_runtime(status: &RuntimeStatus) -> Result<(), (StatusCode, &'static str)> {
-    if status.mode != "host" || !status.can_manage_vpn {
+fn ensure_mutable_runtime(status: &RuntimeStatus) -> Result<(), (StatusCode, &'static str)> {
+    if !matches!(status.mode, "host" | "docker") || !status.can_manage_vpn {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
-            "Host interface management is unavailable. Use RUNTIME_MODE=host and explicitly enable HOST_RUNTIME_ALLOW_MUTATIONS=true",
+            "VPN lifecycle management is unavailable. Select RUNTIME_MODE=host or docker and explicitly enable the corresponding runtime mutations",
         ));
     }
     Ok(())
+}
+
+fn runtime_label(mode: &str) -> &'static str {
+    match mode {
+        "host" => "linux-host",
+        "docker" => "docker",
+        _ => "preview",
+    }
 }
 
 /// Activate the real Linux interface using the persisted server profile and active client peers.
@@ -63,7 +71,7 @@ pub async fn start(
     let (admin_id, _) = authenticated_admin(&state, &jar).await
         .map_err(|status| (status, "Authentication required"))?;
     let runtime_status = state.runtime.status().await;
-    ensure_host_runtime(&runtime_status)?;
+    ensure_mutable_runtime(&runtime_status)?;
 
     let row = sqlx::query("SELECT protocol, status, runtime_operation FROM protocol_containers WHERE id = ?")
         .bind(&container_id)
@@ -81,7 +89,7 @@ pub async fn start(
         return Err((StatusCode::CONFLICT, "VPN profile is already active or an operation is in progress"));
     }
     if protocol != "wireguard" && protocol != "amnezia-awg" {
-        return Err((StatusCode::BAD_REQUEST, "Host runtime currently supports only WireGuard and AmneziaWG"));
+        return Err((StatusCode::BAD_REQUEST, "VPN runtimes currently support only WireGuard and AmneziaWG"));
     }
 
     let interface_name = interface_name_for_profile(&protocol, &container_id)
@@ -134,7 +142,7 @@ pub async fn start(
         "interface_name": interface_name,
         "revision": draft.revision,
         "peer_count": draft.peer_count,
-        "runtime": "linux-host"
+        "runtime": runtime_label(&runtime_status.mode)
     });
     audit(&state, &admin_id, "runtime.interface.started", details).await?;
 
@@ -142,7 +150,7 @@ pub async fn start(
         container_id,
         interface_name,
         status: "running",
-        runtime: "linux-host",
+        runtime: runtime_label(&runtime_status.mode),
         revision: draft.revision,
         peer_count: draft.peer_count,
     }))
@@ -157,7 +165,7 @@ pub async fn stop(
     let (admin_id, _) = authenticated_admin(&state, &jar).await
         .map_err(|status| (status, "Authentication required"))?;
     let runtime_status = state.runtime.status().await;
-    ensure_host_runtime(&runtime_status)?;
+    ensure_mutable_runtime(&runtime_status)?;
 
     let row = sqlx::query("SELECT protocol, status, revision, runtime_operation FROM protocol_containers WHERE id = ?")
         .bind(&container_id)
@@ -180,7 +188,7 @@ pub async fn stop(
         return Err((StatusCode::CONFLICT, "VPN profile is not marked as running or requiring cleanup"));
     }
     if protocol != "wireguard" && protocol != "amnezia-awg" {
-        return Err((StatusCode::BAD_REQUEST, "Host runtime currently supports only WireGuard and AmneziaWG"));
+        return Err((StatusCode::BAD_REQUEST, "VPN runtimes currently support only WireGuard and AmneziaWG"));
     }
     let interface_name = interface_name_for_profile(&protocol, &container_id)
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Could not derive interface name"))?;
@@ -220,7 +228,7 @@ pub async fn stop(
         "container_id": container_id,
         "interface_name": interface_name,
         "revision": revision,
-        "runtime": "linux-host"
+        "runtime": runtime_label(&runtime_status.mode)
     });
     audit(&state, &admin_id, "runtime.interface.stopped", details).await?;
 
@@ -228,7 +236,7 @@ pub async fn stop(
         container_id,
         interface_name,
         status: "stopped",
-        runtime: "linux-host",
+        runtime: runtime_label(&runtime_status.mode),
         revision,
         peer_count: 0,
     }))
