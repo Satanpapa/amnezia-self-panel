@@ -163,7 +163,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 /// Compare persisted "running" profiles with actual Linux interface state at startup.
 async fn reconcile_running_host_interfaces(
     state: &AppState,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if state.runtime.status().await.mode != "host" {
         return Ok(());
     }
