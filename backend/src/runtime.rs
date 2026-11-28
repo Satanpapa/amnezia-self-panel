@@ -2,6 +2,7 @@ pub mod amnezia_uri;
 pub mod awg_config;
 
 use std::{
+    collections::HashMap,
     env,
     fs::{self, OpenOptions},
     io::Write,
