@@ -1,7 +1,12 @@
-use std::{fmt::Write as FmtWrite, io::{Read, Write}};
+use std::{fmt::Write as FmtWrite, io::Write};
+
+#[cfg(test)]
+use std::io::Read;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
+use flate2::{write::ZlibEncoder, Compression};
+#[cfg(test)]
+use flate2::read::ZlibDecoder;
 use qrcodegen::{QrCode, QrCodeEcc};
 use zeroize::Zeroizing;
 
