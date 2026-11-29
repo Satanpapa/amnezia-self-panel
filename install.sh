@@ -243,7 +243,25 @@ if [[ -n "$cap_hex" ]] && (( (16#$cap_hex & (1 << 12)) != 0 )); then
 else
   printf '  [MISSING] CAP_NET_ADMIN in installer process\n'
 fi
-grep -q '^HOST_RUNTIME_ALLOW_MUTATIONS=true "$ENV_FILE" && warn "Live VPN changes are enabled; the backend runs as root." || warn "Live VPN changes remain disabled. Enable only after reviewing host prerequisites."
+grep -q '^HOST_RUNTIME_ALLOW_MUTATIONS=true
+
+host_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+printf '\n\033[1;32mAmnezia Panel installed.\033[0m\n'
+printf 'Open a secure SSH tunnel from your PC:\n  ssh -L %s:127.0.0.1:%s root@%s\n' "$WEB_PORT" "$WEB_PORT" "${host_ip:-VPS_IP}"
+printf 'Then open: http://127.0.0.1:%s\n' "$WEB_PORT"
+printf '\nFirst launch: create admin password in browser (12–256 characters).\n'
+printf 'API logs: journalctl -u amnezia-panel -f\nConfig: %s (root-only; back up WIREGUARD_MASTER_KEY securely)\n' "$ENV_FILE"
+printf '\nAPI/UI health does not prove an end-to-end VPN tunnel. Create a profile and client, then test import, handshake and traffic from a separate device.\n'
+ "$ENV_FILE" && warn "Live VPN changes are enabled; the backend runs as root." || warn "Live VPN changes remain disabled. Enable only after reviewing host prerequisites."
+
+host_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+printf '\n\033[1;32mAmnezia Panel installed.\033[0m\n'
+printf 'Open a secure SSH tunnel from your PC:\n  ssh -L %s:127.0.0.1:%s root@%s\n' "$WEB_PORT" "$WEB_PORT" "${host_ip:-VPS_IP}"
+printf 'Then open: http://127.0.0.1:%s\n' "$WEB_PORT"
+printf '\nFirst launch: create admin password in browser (12–256 characters).\n'
+printf 'API logs: journalctl -u amnezia-panel -f\nConfig: %s (root-only; back up WIREGUARD_MASTER_KEY securely)\n' "$ENV_FILE"
+printf '\nAPI/UI health does not prove an end-to-end VPN tunnel. Create a profile and client, then test import, handshake and traffic from a separate device.\n'
+ "$ENV_FILE" && warn "Live VPN changes are enabled; the backend runs as root." || warn "Live VPN changes remain disabled. Enable only after reviewing host prerequisites."
 
 host_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
 printf '\n\033[1;32mAmnezia Panel installed.\033[0m\n'
