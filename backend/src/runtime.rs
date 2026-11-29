@@ -173,6 +173,11 @@ impl DockerRuntime {
         Ok(format!("amnezia-panel-{interface_name}"))
     }
 
+    fn container_config_path(interface_name: &str) -> Result<String, &'static str> {
+        validate_interface_name(interface_name)?;
+        Ok(format!("/etc/amnezia-panel/{interface_name}.conf"))
+    }
+
     fn listen_port_from_config(config: &str) -> Result<u16, &'static str> {
         let value = config.lines()
             .find_map(|line| line.trim().strip_prefix("ListenPort").map(str::trim))
@@ -486,8 +491,9 @@ impl RuntimeAdapter for DockerRuntime {
             ("com.satanpapa.amnezia-panel.interface".to_string(), interface_name.to_string()),
             ("com.satanpapa.amnezia-panel.protocol".to_string(), protocol.to_string()),
         ]);
+        let container_config_path = Self::container_config_path(interface_name)?;
         let mounts = vec![bollard::models::Mount {
-            target: Some("/etc/amnezia-panel/server.conf".into()),
+            target: Some(container_config_path.clone()),
             source: Some(config_path.to_string_lossy().into_owned()),
             typ: Some(bollard::models::MountTypeEnum::BIND),
             read_only: Some(true),
@@ -518,7 +524,7 @@ impl RuntimeAdapter for DockerRuntime {
         body.user = Some("0:0".into());
         body.cmd = Some(vec![
             protocol.to_string(),
-            "/etc/amnezia-panel/server.conf".into(),
+            container_config_path,
         ]);
         body.exposed_ports = Some(exposed_ports);
         body.labels = Some(labels);
@@ -1506,6 +1512,20 @@ mod tests {
         assert_eq!(devices[0].path_on_host.as_deref(), Some("/dev/net/tun"));
         assert_eq!(devices[0].path_in_container.as_deref(), Some("/dev/net/tun"));
         assert_eq!(devices[0].cgroup_permissions.as_deref(), Some("rwm"));
+    }
+
+    #[test]
+    fn docker_config_path_uses_the_interface_name_expected_by_wg_quick() {
+        use super::DockerRuntime;
+        assert_eq!(
+            DockerRuntime::container_config_path("awgabcdef1234").unwrap(),
+            "/etc/amnezia-panel/awgabcdef1234.conf"
+        );
+        assert_eq!(
+            DockerRuntime::container_config_path("wg0123456789").unwrap(),
+            "/etc/amnezia-panel/wg0123456789.conf"
+        );
+        assert!(DockerRuntime::container_config_path("../server").is_err());
     }
 
     #[test]
