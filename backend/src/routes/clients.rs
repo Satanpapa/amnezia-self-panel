@@ -373,7 +373,7 @@ pub async fn create(
                 interface_name,
                 public_key,
                 &allowed_ip,
-                preshared_key,
+                preshared_key.clone(),
             ).await.map_err(|message| (StatusCode::BAD_GATEWAY, message))?;
 
             let mut tx = state.pool.begin().await
