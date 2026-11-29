@@ -269,6 +269,105 @@ impl DockerRuntime {
             .map(|result| result.is_ok())
             .unwrap_or(false)
     }
+
+    /// Execute a fixed argument vector inside this panel's own running VPN
+    /// container. Output is bounded and zeroized because wg/awg dump includes
+    /// the interface private key in its first row.
+    async fn exec_in_container(
+        &self,
+        interface_name: &str,
+        command: Vec<String>,
+        stdin: Option<Zeroizing<String>>,
+    ) -> Result<Zeroizing<Vec<u8>>, &'static str> {
+        let docker = self.docker.as_ref()
+            .ok_or("Docker daemon is unavailable")?;
+        let name = Self::container_name(interface_name)?;
+        if self.managed_container_running(interface_name).await? != Some(true) {
+            return Err("Managed Docker VPN container is not running");
+        }
+
+        let exec = tokio::time::timeout(
+            Duration::from_secs(5),
+            docker.create_exec(
+                &name,
+                bollard::exec::CreateExecOptions::<String> {
+                    attach_stdin: Some(stdin.is_some()),
+                    attach_stdout: Some(true),
+                    attach_stderr: Some(false),
+                    tty: Some(false),
+                    cmd: Some(command),
+                    ..Default::default()
+                },
+            ),
+        ).await
+            .map_err(|_| "Timed out while creating Docker VPN command")?
+            .map_err(|error| {
+                tracing::warn!(container = %name, "Could not create Docker VPN command: {error}");
+                "Could not create a command inside the managed Docker VPN container"
+            })?;
+
+        let started = tokio::time::timeout(
+            Duration::from_secs(5),
+            docker.start_exec(
+                &exec.id,
+                Some(bollard::exec::StartExecOptions {
+                    detach: false,
+                    tty: false,
+                    output_capacity: Some(1024 * 1024),
+                }),
+            ),
+        ).await
+            .map_err(|_| "Timed out while starting Docker VPN command")?
+            .map_err(|error| {
+                tracing::warn!(container = %name, "Could not start Docker VPN command: {error}");
+                "Could not start a command inside the managed Docker VPN container"
+            })?;
+
+        let (mut output_stream, mut input) = match started {
+            bollard::exec::StartExecResults::Attached { output, input } => (output, input),
+            bollard::exec::StartExecResults::Detached => {
+                return Err("Docker VPN command unexpectedly detached");
+            }
+        };
+
+        if let Some(secret) = stdin.as_deref() {
+            tokio::time::timeout(Duration::from_secs(5), input.write_all(secret.as_bytes())).await
+                .map_err(|_| "Timed out while sending a protected Docker VPN secret")?
+                .map_err(|_| "Could not send a protected Docker VPN secret")?;
+            tokio::time::timeout(Duration::from_secs(5), input.shutdown()).await
+                .map_err(|_| "Timed out while closing protected Docker VPN command input")?
+                .map_err(|_| "Could not close protected Docker VPN command input")?;
+        }
+        drop(input);
+
+        let mut captured = Zeroizing::new(Vec::new());
+        let read_result = tokio::time::timeout(Duration::from_secs(12), async {
+            use futures_util::TryStreamExt;
+            while let Some(log) = output_stream.try_next().await
+                .map_err(|_| "Could not read Docker VPN command output")?
+            {
+                let bytes = log.into_bytes();
+                if captured.len().saturating_add(bytes.len()) > 1024 * 1024 {
+                    return Err("Docker VPN command output exceeded the 1 MiB safety limit");
+                }
+                captured.extend_from_slice(&bytes);
+            }
+            Ok::<(), &'static str>(())
+        }).await;
+        match read_result {
+            Ok(Ok(())) => {}
+            Ok(Err(message)) => return Err(message),
+            Err(_) => return Err("Docker VPN command timed out"),
+        }
+
+        let inspection = tokio::time::timeout(Duration::from_secs(5), docker.inspect_exec(&exec.id)).await
+            .map_err(|_| "Timed out while inspecting Docker VPN command result")?
+            .map_err(|_| "Could not inspect Docker VPN command result")?;
+        if inspection.running.unwrap_or(true) || inspection.exit_code != Some(0) {
+            return Err("Docker VPN command failed; inspect the managed container logs");
+        }
+        Ok(captured)
+    }
 }
 
 #[async_trait]
@@ -502,6 +601,100 @@ impl RuntimeAdapter for DockerRuntime {
             return Err("Docker runtime supports only WireGuard and AmneziaWG profiles");
         }
         Ok(self.managed_container_running(interface_name).await? == Some(true))
+    }
+
+    async fn peer_stats(
+        &self,
+        protocol: &str,
+        interface_name: &str,
+    ) -> Result<Vec<PeerRuntimeStat>, &'static str> {
+        let binary = match protocol {
+            "wireguard" | "amnezia-awg" => "/usr/bin/wg",
+            _ => return Err("Docker peer statistics support only WireGuard and AmneziaWG"),
+        };
+        let output = self.exec_in_container(
+            interface_name,
+            vec![binary.into(), "show".into(), interface_name.into(), "dump".into()],
+            None,
+        ).await?;
+        let dump = std::str::from_utf8(&output)
+            .map_err(|_| "Docker VPN peer statistics output is not valid UTF-8")?;
+        parse_peer_dump(dump)
+    }
+
+    async fn remove_peer(
+        &self,
+        protocol: &str,
+        interface_name: &str,
+        public_key: &str,
+    ) -> Result<(), &'static str> {
+        if !self.allow_mutations {
+            return Err("Docker mutations are disabled; set DOCKER_RUNTIME_ALLOW_MUTATIONS=true");
+        }
+        validate_interface_name(interface_name)?;
+        validate_peer_public_key(public_key)?;
+        let binary = match protocol {
+            "wireguard" | "amnezia-awg" => "/usr/bin/wg",
+            _ => return Err("Docker live peer removal supports only WireGuard and AmneziaWG"),
+        };
+        let _ = self.exec_in_container(
+            interface_name,
+            vec![
+                binary.into(), "set".into(), interface_name.into(),
+                "peer".into(), public_key.into(), "remove".into(),
+            ],
+            None,
+        ).await?;
+        Ok(())
+    }
+
+    async fn add_peer(
+        &self,
+        protocol: &str,
+        interface_name: &str,
+        public_key: &str,
+        allowed_ip: &str,
+        preshared_key: Option<Zeroizing<[u8; 32]>>,
+    ) -> Result<(), &'static str> {
+        if !self.allow_mutations {
+            return Err("Docker mutations are disabled; set DOCKER_RUNTIME_ALLOW_MUTATIONS=true");
+        }
+        validate_interface_name(interface_name)?;
+        validate_peer_public_key(public_key)?;
+        validate_peer_allowed_ip(allowed_ip)?;
+        let binary = match protocol {
+            "wireguard" | "amnezia-awg" => "/usr/bin/wg",
+            _ => return Err("Docker live peer addition supports only WireGuard and AmneziaWG"),
+        };
+
+        let (command, stdin) = if let Some(secret) = preshared_key {
+            // The PSK travels over Docker exec stdin, never argv, environment,
+            // logs, or a host bind mount. The container creates a mode-0600
+            // temporary file on its private /run tmpfs and removes it on exit.
+            let payload = Zeroizing::new(format!(
+                "{}\\n",
+                base64::engine::general_purpose::STANDARD.encode(&*secret)
+            ));
+            let script = "umask 077; key_file=\"$(mktemp /run/amnezia-panel-psk.XXXXXX)\" || exit 1; trap 'rm -f \\\"$key_file\\\"' EXIT; cat > \\\"$key_file\\\" || exit 1; /usr/bin/wg set \\\"$1\\\" peer \\\"$2\\\" preshared-key \\\"$key_file\\\" allowed-ips \\\"$3\\\"";
+            (
+                vec![
+                    "/bin/sh".into(), "-c".into(), script.into(),
+                    "amnezia-panel".into(), interface_name.into(),
+                    public_key.into(), allowed_ip.into(),
+                ],
+                Some(payload),
+            )
+        } else {
+            (
+                vec![
+                    binary.into(), "set".into(), interface_name.into(),
+                    "peer".into(), public_key.into(), "allowed-ips".into(), allowed_ip.into(),
+                ],
+                None,
+            )
+        };
+        let _ = self.exec_in_container(interface_name, command, stdin).await?;
+        Ok(())
     }
 }
 
