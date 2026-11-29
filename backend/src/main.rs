@@ -4,13 +4,33 @@ mod security;
 mod runtime;
 
 #[cfg(test)]
+mod master_key_env_tests {
+    use super::decode_master_key_value;
+
+    #[test]
+    fn empty_master_key_values_are_optional_for_preview_installations() {
+        assert!(decode_master_key_value("WIREGUARD_MASTER_KEY", "").unwrap().is_none());
+        assert!(decode_master_key_value("WIREGUARD_MASTER_KEY", "   ").unwrap().is_none());
+    }
+
+    #[test]
+    fn master_key_values_must_be_exactly_32_bytes_of_hex() {
+        let valid = "ab".repeat(32);
+        let decoded = decode_master_key_value("WIREGUARD_MASTER_KEY", &valid).unwrap().unwrap();
+        assert_eq!(&**decoded, &[0xab_u8; 32]);
+        assert!(decode_master_key_value("WIREGUARD_MASTER_KEY", &"a".repeat(63)).is_err());
+        assert!(decode_master_key_value("WIREGUARD_MASTER_KEY", &"zz".repeat(32)).is_err());
+    }
+}
+
+#[cfg(test)]
 mod migration_tests;
 
 use std::{env, net::SocketAddr, path::Path, str::FromStr, sync::Arc, time::Duration};
 use zeroize::Zeroizing;
 use axum::{routing::get, Router};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-use tower_http::{cors::{Any, CorsLayer}, limit::RequestBodyLimitLayer, trace::TraceLayer};
+use tower_http::{limit::RequestBodyLimitLayer, trace::TraceLayer};
 use tracing_subscriber::EnvFilter;
 
 use crate::{
@@ -19,13 +39,14 @@ use crate::{
     state::AppState,
 };
 
-fn read_master_key_env(
+fn decode_master_key_value(
     variable: &str,
+    raw_value: &str,
 ) -> Result<Option<Zeroizing<[u8; 32]>>, Box<dyn std::error::Error + Send + Sync>> {
-    let Ok(value) = env::var(variable) else {
+    let value = Zeroizing::new(raw_value.to_owned());
+    if value.trim().is_empty() {
         return Ok(None);
-    };
-    let value = Zeroizing::new(value);
+    }
     let decoded = Zeroizing::new(
         hex::decode(value.trim())
             .map_err(|_| format!("{variable} must be exactly 64 hexadecimal characters"))?
@@ -33,6 +54,18 @@ fn read_master_key_env(
     let key: [u8; 32] = decoded.as_slice().try_into()
         .map_err(|_| format!("{variable} must be exactly 64 hexadecimal characters"))?;
     Ok(Some(Zeroizing::new(key)))
+}
+
+fn read_master_key_env(
+    variable: &str,
+) -> Result<Option<Zeroizing<[u8; 32]>>, Box<dyn std::error::Error + Send + Sync>> {
+    match env::var(variable) {
+        Ok(value) => decode_master_key_value(variable, &value),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => {
+            Err(format!("{variable} must contain UTF-8 hexadecimal characters").into())
+        }
+    }
 }
 
 #[tokio::main]
@@ -75,6 +108,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let previous_master_key = read_master_key_env("WIREGUARD_MASTER_KEY_OLD")?;
     if previous_master_key.is_some() && wireguard_master_key.is_none() {
         return Err("WIREGUARD_MASTER_KEY_OLD requires WIREGUARD_MASTER_KEY".into());
+    }
+
+    if wireguard_master_key.is_none() {
+        let encrypted_material_exists: i64 = sqlx::query_scalar(
+            "SELECT
+                EXISTS(SELECT 1 FROM panel_settings WHERE key = 'wireguard_master_key_fingerprint')
+                OR EXISTS(SELECT 1 FROM protocol_containers
+                    WHERE wireguard_server_private_key_encrypted IS NOT NULL
+                       OR awg_header_protection_key_encrypted IS NOT NULL)
+                OR EXISTS(SELECT 1 FROM clients
+                    WHERE wireguard_private_key_encrypted IS NOT NULL
+                       OR wireguard_preshared_key_encrypted IS NOT NULL)"
+        )
+        .fetch_one(&pool)
+        .await?;
+        if encrypted_material_exists != 0 {
+            return Err("WIREGUARD_MASTER_KEY is empty or unset, but the database contains encrypted VPN secrets. Restore the correct 64-character key before starting the panel.".into());
+        }
     }
     if let Some(new_key) = wireguard_master_key.as_deref() {
         let counts = security::master_key_rotation::ensure_master_key_fingerprint(
@@ -145,10 +196,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .route("/api/subscriptions/vpn-uri/qr.svg", get(configs::subscription_vpn_uri_qr))
         .with_state(state)
         .layer(RequestBodyLimitLayer::new(16 * 1024))
-        .layer(CorsLayer::new().allow_origin([
-            "http://127.0.0.1:5173".parse::<axum::http::HeaderValue>().unwrap(),
-            "http://localhost:5173".parse::<axum::http::HeaderValue>().unwrap(),
-        ]).allow_credentials(true).allow_methods(Any).allow_headers(Any))
         .layer(TraceLayer::new_for_http());
 
     let host = env::var("HOST").unwrap_or_else(|_| "127.0.0.1".into());
