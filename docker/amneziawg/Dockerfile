@@ -23,7 +23,7 @@ RUN git clone https://github.com/amnezia-vpn/amneziawg-tools.git /amneziawg-tool
 
 # Runtime image intentionally contains only the networking tools needed by wg-quick.
 FROM alpine:3.22
-RUN apk add --no-cache iproute2 iptables bash wireguard-tools
+RUN apk add --no-cache iproute2 iptables bash
 COPY --from=awg-tools /amneziawg-tools/src/wg /usr/bin/awg
 COPY --from=awg-tools /amneziawg-tools/src/wg-quick/linux.bash /usr/bin/awg-quick
 RUN chmod 0755 /usr/bin/awg /usr/bin/awg-quick \
