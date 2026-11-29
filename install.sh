@@ -126,11 +126,11 @@ info "Building React frontend..."
 (cd "${APP}/web" && npm install --no-audit --no-fund && npm run build)
 [[ -s "${APP}/web/dist/index.html" ]] || die "Frontend build did not create dist/index.html."
 install -d -o root -g root -m 0755 "$WEB"
-find "$WEB" -mindepth 1 -maxdepth 1 -exec rm -rf -- ${} +
+find "$WEB" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 cp -a "${APP}/web/dist/." "$WEB/"
 chown -R root:root "$WEB"
-find "$WEB" -type d -exec chmod 0755 ${} +
-find "$WEB" -type f -exec chmod 0644 ${} +
+find "$WEB" -type d -exec chmod 0755 {} +
+find "$WEB" -type f -exec chmod 0644 {} +
 
 install -d -o root -g root -m 0700 "$DATA" "$ETC" "${ETC}/interfaces"
 if [[ ! -f "$ENV_FILE" ]]; then
