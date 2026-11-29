@@ -45,9 +45,9 @@ info "Switching official Ubuntu APT sources to the reachable OSUOSL HTTPS mirror
 for source_file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
   [[ -f "$source_file" ]] || continue
   sed -i \
-    -e 's#https\?://archive[.]ubuntu[.]com/ubuntu/#https://ftp.osuosl.org/pub/ubuntu/#g' \
-    -e 's#https\?://security[.]ubuntu[.]com/ubuntu/#https://ftp.osuosl.org/pub/ubuntu/#g' \
-    -e 's#https\?://ports[.]ubuntu[.]com/ubuntu/#https://ftp.osuosl.org/pub/ubuntu/#g' \
+    -e 's#https\?://archive[.]ubuntu[.]com/ubuntu#https://ftp.osuosl.org/pub/ubuntu#g' \
+    -e 's#https\?://security[.]ubuntu[.]com/ubuntu#https://ftp.osuosl.org/pub/ubuntu#g' \
+    -e 's#https\?://ports[.]ubuntu[.]com/ubuntu#https://ftp.osuosl.org/pub/ubuntu#g' \
     "$source_file"
 done
 info "Installing OS dependencies..."
