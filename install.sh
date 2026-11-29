@@ -38,6 +38,10 @@ export DEBIAN_FRONTEND=noninteractive
 info "Installing OS dependencies..."
 apt-get update
 apt-get install -y --no-install-recommends ca-certificates curl git openssl build-essential pkg-config libssl-dev libsqlite3-dev clang make iproute2 iptables wireguard-tools openresolv kmod python3 nginx
+if dpkg-query -W -f='${db:Status-Status}' npm 2>/dev/null | grep -qx installed; then
+  info "Removing conflicting Ubuntu npm package; NodeSource Node.js 22 supplies its own npm..."
+  apt-get remove -y npm
+fi
 apt-get install -y wireguard-go || warn "wireguard-go package unavailable; WireGuard will require its kernel module."
 if ss -H -ltn "sport = :${WEB_PORT}" | grep -q .; then
   die "Local web port ${WEB_PORT} is already in use. Set PANEL_WEB_PORT to another free port."
