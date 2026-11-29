@@ -66,6 +66,79 @@ pub struct RotateSubscriptionTokenResponse {
     notice: &'static str,
 }
 
+/// Best-effort recovery after a live peer was added but the database
+/// finalization failed. The client is disabled in SQLite and the profile is
+/// marked for explicit cleanup if the runtime could not be verified.
+async fn recover_live_client_create_failure(
+    state: &AppState,
+    admin_id: i64,
+    container_id: &str,
+    client_id: &str,
+    protocol: &str,
+    interface_name: Option<&str>,
+    public_key: Option<&str>,
+    reason: &'static str,
+) {
+    let rollback_succeeded = match (interface_name, public_key) {
+        (Some(interface), Some(key)) => {
+            state.runtime.remove_peer(protocol, interface, key).await.is_ok()
+        }
+        _ => false,
+    };
+    let interface_verified_running = match interface_name {
+        Some(interface) => state.runtime.interface_is_up(protocol, interface).await.unwrap_or(false),
+        None => false,
+    };
+    let recovered_status = if rollback_succeeded && interface_verified_running {
+        "running"
+    } else {
+        "error"
+    };
+
+    let mut persisted = false;
+    if let Ok(mut tx) = state.pool.begin().await {
+        let disabled = sqlx::query(
+            "UPDATE clients SET enabled = 0 WHERE id = ? AND container_id = ?"
+        ).bind(client_id).bind(container_id).execute(&mut *tx).await;
+        let profile = sqlx::query(
+            "UPDATE protocol_containers SET status = ?, revision = revision + 1, runtime_operation = NULL
+             WHERE id = ? AND status = 'running' AND (runtime_operation = 'sync' OR runtime_operation IS NULL)"
+        ).bind(recovered_status).bind(container_id).execute(&mut *tx).await;
+        if disabled.is_ok() && profile.as_ref().is_ok_and(|result| result.rows_affected() == 1) {
+            persisted = tx.commit().await.is_ok();
+        }
+    }
+
+    if !persisted {
+        tracing::error!(
+            container_id = %container_id,
+            client_id = %client_id,
+            "Transactional live-client recovery failed; attempting guarded direct cleanup"
+        );
+        let _ = sqlx::query(
+            "UPDATE clients SET enabled = 0 WHERE id = ? AND container_id = ?"
+        ).bind(client_id).bind(container_id).execute(&state.pool).await;
+        let _ = sqlx::query(
+            "UPDATE protocol_containers SET status = 'error', revision = revision + 1, runtime_operation = NULL
+             WHERE id = ? AND status = 'running' AND (runtime_operation = 'sync' OR runtime_operation IS NULL)"
+        ).bind(container_id).execute(&state.pool).await;
+    }
+
+    let details = serde_json::json!({
+        "client_id": client_id,
+        "container_id": container_id,
+        "reason": reason,
+        "runtime_peer_rollback_succeeded": rollback_succeeded,
+        "interface_verified_running": interface_verified_running,
+        "profile_state": if rollback_succeeded && interface_verified_running { "running" } else { "error" }
+    }).to_string();
+    if let Err(error) = sqlx::query(
+        "INSERT INTO audit_events (actor_admin_id, action, details_json) VALUES (?, 'client.live_create_recovered', ?)"
+    ).bind(admin_id).bind(details).execute(&state.pool).await {
+        tracing::error!(container_id = %container_id, client_id = %client_id, "Could not write live-client recovery audit: {error}");
+    }
+}
+
 /// Reserve the first usable address for the VPN server interface.
 fn first_available_client_ip(subnet: Ipv4Net, used: &HashSet<Ipv4Addr>) -> Option<Ipv4Addr> {
     subnet.hosts().skip(1).find(|address| !used.contains(address))
@@ -162,7 +235,7 @@ pub async fn create(
         let preshared_key = crate::security::wireguard_keys::generate_peer_preshared_key();
         let encrypted_preshared = crate::security::wireguard_keys::encrypt_peer_preshared_key(master_key, &preshared_key)
             .map_err(|message| (StatusCode::INTERNAL_SERVER_ERROR, message))?;
-        Some((public_key, encrypted, encrypted_preshared))
+        Some((public_key, encrypted, encrypted_preshared, preshared_key))
     } else {
         None
     };
@@ -205,11 +278,11 @@ pub async fn create(
     let id = Uuid::new_v4().to_string();
     let subscription_token = new_session_token();
     let token_hash = hash_session_token(&subscription_token);
-    let (public_key, encrypted_private_key, encrypted_preshared_key) = match keypair {
-        Some((public_key, encrypted, encrypted_preshared)) => {
-            (Some(public_key), Some(encrypted), Some(encrypted_preshared))
+    let (public_key, encrypted_private_key, encrypted_preshared_key, preshared_key) = match keypair {
+        Some((public_key, encrypted, encrypted_preshared, preshared_key)) => {
+            (Some(public_key), Some(encrypted), Some(encrypted_preshared), Some(preshared_key))
         }
-        None => (None, None, None),
+        None => (None, None, None, None),
     };
     let expected_status = container_status.clone();
     let expires_at = input.expires_at.clone();
@@ -287,99 +360,61 @@ pub async fn create(
         Ok(value) => value,
         Err(error) => {
             if live_apply {
-                let release = sqlx::query(
-                    "UPDATE protocol_containers SET runtime_operation = NULL WHERE id = ? AND status = 'running' AND runtime_operation = 'sync'"
-                ).bind(&container_id).execute(&state.pool).await;
-                if let Err(release_error) = release {
-                    tracing::error!(container_id = %container_id, "Could not release live peer installation lock: {release_error}");
-                }
+        let live_result: Result<(), (StatusCode, &'static str)> = async {
+            let public_key = item.wireguard_public_key.as_deref()
+                .or(public_key.as_deref())
+                .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "New live client has no WireGuard public key"))?;
+            let interface_name = interface_name.as_deref()
+                .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "Live VPN interface name is missing"))?;
+            let allowed_ip = format!("{}/32", item.assigned_ip);
+
+            state.runtime.add_peer(
+                &protocol,
+                interface_name,
+                public_key,
+                &allowed_ip,
+                preshared_key,
+            ).await.map_err(|message| (StatusCode::BAD_GATEWAY, message))?;
+
+            let mut tx = state.pool.begin().await
+                .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Peer installed, but could not finalize the profile update"))?;
+            let released = sqlx::query(
+                "UPDATE protocol_containers SET runtime_operation = NULL WHERE id = ? AND status = 'running' AND runtime_operation = 'sync'"
+            ).bind(&container_id).execute(&mut *tx).await
+                .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Peer installed, but could not release the profile lock"))?;
+            if released.rows_affected() != 1 {
+                return Err((StatusCode::CONFLICT, "Peer installed, but profile state requires reconciliation"));
             }
-            return Err(error);
+
+            let details = serde_json::json!({
+                "client_id": id,
+                "container_id": container_id,
+                "assigned_ip": assigned_ip.to_string(),
+                "revision": revision,
+                "runtime_applied": true
+            }).to_string();
+            sqlx::query(
+                "INSERT INTO audit_events (actor_admin_id, action, details_json) VALUES (?, 'client.created', ?)"
+            ).bind(admin_id).bind(details).execute(&mut *tx).await
+                .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Peer installed, but could not record client creation"))?;
+            tx.commit().await
+                .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Peer installed, but could not commit client creation audit"))?;
+            Ok(())
+        }.await;
+
+        if let Err((status, message)) = live_result {
+            recover_live_client_create_failure(
+                &state,
+                admin_id,
+                &container_id,
+                &id,
+                &protocol,
+                interface_name.as_deref(),
+                item.wireguard_public_key.as_deref().or(public_key.as_deref()),
+                message,
+            ).await;
+            return Err((status, message));
         }
-    };
-
-    if live_apply {
-        let public_key = item.wireguard_public_key.as_deref()
-            .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "New live client has no WireGuard public key"))?;
-        let allowed_ip = format!("{}/32", item.assigned_ip);
-        let interface_name = interface_name.as_deref()
-            .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "Live VPN interface name is missing"))?;
-
-        let preshared_key = match encrypted_preshared_key.as_deref() {
-            Some(encrypted) => Some(
-                crate::security::wireguard_keys::decrypt_peer_preshared_key(
-                    state.wireguard_master_key.as_deref()
-                        .ok_or((StatusCode::SERVICE_UNAVAILABLE, "WIREGUARD_MASTER_KEY is not configured"))?,
-                    encrypted,
-                ).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Could not decrypt new client preshared key"))?
-            ),
-            None => None,
-        };
-        if let Err(add_error) = state.runtime.add_peer(
-            &protocol,
-            interface_name,
-            public_key,
-            &allowed_ip,
-            preshared_key,
-        ).await {
-            // A failed command can still leave uncertain runtime state. Attempt a
-            // targeted rollback, then force explicit cleanup if either probe fails.
-            let cleanup_ok = state.runtime.remove_peer(&protocol, interface_name, public_key).await.is_ok();
-            let interface_up = state.runtime.interface_is_up(&protocol, interface_name).await.unwrap_or(false);
-            let needs_recovery = !cleanup_ok || !interface_up;
-
-            match state.pool.begin().await {
-                Ok(mut tx) => {
-                    let _ = sqlx::query("UPDATE clients SET enabled = 0 WHERE id = ? AND container_id = ?")
-                        .bind(&id).bind(&container_id).execute(&mut *tx).await;
-                    let profile_status = if needs_recovery { "error" } else { "running" };
-                    let update = sqlx::query(
-                        "UPDATE protocol_containers SET status = ?, revision = revision + 1, runtime_operation = NULL WHERE id = ? AND status = 'running' AND runtime_operation = 'sync'"
-                    ).bind(profile_status).bind(&container_id).execute(&mut *tx).await;
-                    let details = serde_json::json!({
-                        "client_id": id,
-                        "container_id": container_id,
-                        "runtime_error": add_error,
-                        "rollback_succeeded": cleanup_ok,
-                        "interface_verified_running": interface_up
-                    }).to_string();
-                    let audit = sqlx::query(
-                        "INSERT INTO audit_events (actor_admin_id, action, details_json) VALUES (?, 'client.live_create_failed', ?)"
-                    ).bind(admin_id).bind(details).execute(&mut *tx).await;
-                    if update.is_ok() && audit.is_ok() {
-                        if let Err(error) = tx.commit().await {
-                            tracing::error!(container_id = %container_id, "Could not commit failed live peer installation recovery: {error}");
-                        }
-                    } else {
-                        tracing::error!(container_id = %container_id, "Could not persist failed live peer installation recovery state");
-                    }
-                }
-                Err(error) => tracing::error!(container_id = %container_id, "Could not begin failed live peer installation recovery: {error}"),
-            }
-            return Err((StatusCode::BAD_GATEWAY, "Could not install the new peer on the live VPN interface; inspect the profile state and retry"));
-        }
-
-        let mut tx = state.pool.begin().await
-            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Peer installed, but could not finalize the profile update"))?;
-        let released = sqlx::query(
-            "UPDATE protocol_containers SET runtime_operation = NULL WHERE id = ? AND status = 'running' AND runtime_operation = 'sync'"
-        ).bind(&container_id).execute(&mut *tx).await
-            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Peer installed, but could not release the profile lock"))?;
-        if released.rows_affected() != 1 {
-            return Err((StatusCode::CONFLICT, "Peer installed, but profile state requires reconciliation"));
-        }
-        let details = serde_json::json!({
-            "client_id": id,
-            "container_id": container_id,
-            "assigned_ip": assigned_ip.to_string(),
-            "revision": revision,
-            "runtime_applied": true
-        }).to_string();
-        sqlx::query("INSERT INTO audit_events (actor_admin_id, action, details_json) VALUES (?, 'client.created', ?)")
-            .bind(admin_id).bind(details).execute(&mut *tx).await
-            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Peer installed, but could not record client creation"))?;
-        tx.commit().await
-            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Peer installed, but could not commit client creation audit"))?;
     }
 
     Ok(Json(CreateClientResponse {
