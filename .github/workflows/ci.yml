@@ -40,3 +40,23 @@ jobs:
           node-version: 22
       - run: npm install
       - run: npm run build
+
+  docker-image:
+    name: AmneziaWG runtime image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build pinned AmneziaWG image
+        run: docker build --pull -f docker/amneziawg/Dockerfile -t amnezia-panel/awg:ci .
+      - name: Verify runtime binaries and compatibility aliases
+        run: |
+          docker run --rm --entrypoint /bin/sh amnezia-panel/awg:ci -ec '
+            test -x /usr/bin/awg
+            test -x /usr/bin/awg-quick
+            test -x /usr/bin/amneziawg-go
+            test "$(readlink -f /usr/bin/wg)" = /usr/bin/awg
+            test "$(readlink -f /usr/bin/wg-quick)" = /usr/bin/awg-quick
+            command -v ip
+            command -v iptables
+            command -v bash
+          '
