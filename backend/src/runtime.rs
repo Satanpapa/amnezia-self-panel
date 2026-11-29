@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use bollard::Docker;
 use serde::Serialize;
-use tokio::process::Command;
+use tokio::{io::AsyncWriteExt, process::Command};
 use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, Serialize)]
