@@ -31,5 +31,7 @@ RUN chmod 0755 /usr/bin/awg /usr/bin/awg-quick \
     && ln -s /usr/bin/awg-quick /usr/bin/wg-quick
 COPY --from=awg-go /usr/bin/amneziawg-go /usr/bin/amneziawg-go
 COPY docker/amneziawg/entrypoint.sh /usr/local/bin/amnezia-panel-container
-RUN chmod 0755 /usr/local/bin/amnezia-panel-container
+RUN mkdir -p /etc/amnezia-panel /run /tmp \
+    && touch /etc/amnezia-panel/server.conf \
+    && chmod 0755 /usr/local/bin/amnezia-panel-container
 ENTRYPOINT ["/usr/local/bin/amnezia-panel-container"]
