@@ -54,6 +54,8 @@ jobs:
             test -x /usr/bin/awg
             test -x /usr/bin/awg-quick
             test -x /usr/bin/amneziawg-go
+            test -d /etc/amnezia-panel
+            test -f /etc/amnezia-panel/server.conf
             test "$(readlink -f /usr/bin/wg)" = /usr/bin/awg
             test "$(readlink -f /usr/bin/wg-quick)" = /usr/bin/awg-quick
             command -v ip
