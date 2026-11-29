@@ -148,7 +148,7 @@ function App() {
 
   useEffect(() => { void refresh(); }, []);
 
-  // Read-only peer counters are refreshed only for running Linux-host profiles.
+  // Read-only peer counters are refreshed for running Host and Docker profiles.
   useEffect(() => {
     const active = containers.filter(container =>
       container.status === 'running' && !container.runtime_operation &&
@@ -511,7 +511,7 @@ function App() {
 
         {section === 'protocols' && <section className="panel">
           <div className="panel-head"><div><small>PROTOCOL LAB</small><h2>Серверные профили</h2></div><button className="primary compact" onClick={() => { setShowContainerForm(v => !v); setEditingAwgId(null); }}>{showContainerForm ? 'Закрыть редактор' : '＋ Новый профиль'}</button></div>
-          <p className="section-lead">Параметры сохраняются в базе и проходят серверную валидацию. Запуск и остановка доступны только в Linux host runtime при явно включённом HOST_RUNTIME_ALLOW_MUTATIONS.</p>
+          <p className="section-lead">Параметры сохраняются в базе и проходят серверную валидацию. Запуск и остановка доступны в Host или Docker Runtime при явно включённых операциях соответствующего runtime.</p>
           {showContainerForm && <form className="editor-form" onSubmit={createContainer}>
             <div className="form-section-title">{editingAwgId ? 'РЕДАКТИРОВАНИЕ AWG · БАЗОВЫЕ ПАРАМЕТРЫ НЕ ИЗМЕНЯЮТСЯ' : '01 / БАЗОВЫЕ ПАРАМЕТРЫ'}</div>
             <label>Название<input required minLength={2} maxLength={48} disabled={!!editingAwgId} value={containerDraft.name} onChange={e => setContainerDraft({...containerDraft,name:e.target.value})} placeholder="Например, Finland AWG" /></label>
