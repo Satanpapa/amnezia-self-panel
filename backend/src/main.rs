@@ -136,10 +136,22 @@ fn prepare_private_sqlite_database(
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let current_uid = unsafe { libc::geteuid() };
-        if parent_meta.uid() != current_uid {
-            return Err("SQLite database directory must be owned by the panel runtime user".into());
+        let parent_uid = parent_meta.uid();
+        let parent_mode = parent_meta.permissions().mode();
+        if parent_uid != current_uid && parent_uid != 0 {
+            return Err("SQLite database directory must be owned by root or the panel runtime user".into());
         }
-        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+        if parent_mode & 0o022 != 0 {
+            return Err("SQLite database directory must not be writable by group or other users".into());
+        }
+        // Tighten a dedicated data directory, but never chmod the process CWD
+        // or filesystem root when DATABASE_URL points at a file there.
+        if parent != Path::new(".") && parent != Path::new("/") {
+            if parent_uid != current_uid {
+                return Err("A dedicated SQLite database directory must be owned by the panel runtime user".into());
+            }
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+        }
 
         match std::fs::symlink_metadata(database_path) {
             Ok(metadata) => {
