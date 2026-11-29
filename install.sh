@@ -134,10 +134,18 @@ command -v modprobe >/dev/null 2>&1 && modprobe tun >/dev/null 2>&1 || true
 
 mkdir -p /opt/amnezia-panel
 if [[ -d "${APP}/.git" ]]; then
-  info "Updating existing checkout (fast-forward only)..."
-  git -C "$APP" fetch --depth 1 origin main
+  info "Updating existing checkout (safe fast-forward)..."
   git -C "$APP" checkout main
-  git -C "$APP" pull --ff-only origin main
+  if ! git -C "$APP" diff --quiet || ! git -C "$APP" diff --cached --quiet; then
+    die "Existing checkout has tracked local changes. Commit or stash them before rerunning; nothing was overwritten."
+  fi
+  if [[ "$(git -C "$APP" rev-parse --is-shallow-repository)" == "true" ]]; then
+    info "Completing shallow Git history before updating..."
+    git -C "$APP" fetch --unshallow origin main
+  else
+    git -C "$APP" fetch origin main
+  fi
+  git -C "$APP" merge --ff-only FETCH_HEAD
 elif [[ -e "$APP" ]]; then
   die "${APP} exists but is not a Git checkout; move it aside first. Nothing was deleted."
 else
