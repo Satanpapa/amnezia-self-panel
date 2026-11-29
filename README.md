@@ -120,7 +120,7 @@ The initial admin password must be 12-256 characters. Usernames are 3-32 ASCII l
 
 ## Security notes
 
-- The API binds to loopback by default. Keep it behind a trusted reverse proxy.
+- The API binds to loopback by default. Keep it behind a trusted reverse proxy. The backend does not enable cross-origin browser access by default; Vite proxies /api during local development, and production should serve the UI and API on the same origin through the reverse proxy.
 - Set `COOKIE_SECURE=true` when serving over HTTPS.
 - Use HTTPS in production; do not expose the development server directly to the Internet.
 - Login attempts are rate-limited per normalized username: eight failed attempts in a five-minute window trigger a 60-second cooldown. Only a SHA-256-derived username key and counters are stored; stale throttle rows are periodically cleaned during failed login handling. Full CSRF defenses, password reset and multi-user roles are not implemented yet.
