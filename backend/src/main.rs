@@ -4,6 +4,70 @@ mod security;
 mod runtime;
 
 #[cfg(test)]
+mod sqlite_permissions_tests {
+    use super::{
+        prepare_private_sqlite_database, secure_created_sqlite_database, sqlite_database_path,
+    };
+    use std::{fs, path::PathBuf};
+
+    #[test]
+    fn recognizes_sqlite_file_and_memory_urls() {
+        assert_eq!(sqlite_database_path("sqlite://data/panel.db"), Some("data/panel.db"));
+        assert_eq!(sqlite_database_path("sqlite:///var/lib/panel.db?mode=rwc"), Some("/var/lib/panel.db"));
+        assert_eq!(sqlite_database_path("sqlite::memory:"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn database_directory_and_file_are_private_and_symlinks_are_rejected() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let root = std::env::temp_dir()
+            .join(format!("amnezia-panel-sqlite-permissions-{}", uuid::Uuid::new_v4()));
+        let directory = root.join("data");
+        let database = directory.join("panel.db");
+        fs::create_dir_all(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+        let url = format!("sqlite://{}", database.display());
+
+        prepare_private_sqlite_database(&url).unwrap();
+        assert_eq!(fs::metadata(&directory).unwrap().permissions().mode() & 0o777, 0o700);
+
+        fs::write(&database, b"test").unwrap();
+        secure_created_sqlite_database(&url).unwrap();
+        assert_eq!(fs::metadata(&database).unwrap().permissions().mode() & 0o777, 0o600);
+
+        let target = root.join("outside.db");
+        fs::write(&target, b"do-not-touch").unwrap();
+        let link = directory.join("linked.db");
+        symlink(&target, &link).unwrap();
+        let link_url = format!("sqlite://{}", link.display());
+        assert!(prepare_private_sqlite_database(&link_url).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"do-not-touch");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_database_parent() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir()
+            .join(format!("amnezia-panel-sqlite-parent-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let real = root.join("real");
+        let link = root.join("link");
+        fs::create_dir_all(&real).unwrap();
+        symlink(&real, &link).unwrap();
+        let url = format!("sqlite://{}/panel.db", link.display());
+
+        assert!(prepare_private_sqlite_database(&url).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod master_key_env_tests {
     use super::decode_master_key_value;
 
@@ -39,6 +103,99 @@ use crate::{
     state::AppState,
 };
 
+fn sqlite_database_path(database_url: &str) -> Option<&str> {
+    let path = database_url.strip_prefix("sqlite://")?;
+    let path = path.split('?').next().unwrap_or(path);
+    if path.is_empty() || path == ":memory:" {
+        None
+    } else {
+        Some(path)
+    }
+}
+
+/// Create a private DB parent directory and reject symlinks/non-regular DB files.
+/// A restrictive process umask also protects SQLite journal/WAL/SHM files.
+fn prepare_private_sqlite_database(
+    database_url: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let Some(database_path) = sqlite_database_path(database_url) else {
+        return Ok(());
+    };
+    let database_path = Path::new(database_path);
+    let parent = database_path.parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+
+    std::fs::create_dir_all(parent)?;
+    let parent_meta = std::fs::symlink_metadata(parent)?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+        return Err("SQLite database parent must be a real directory, not a symlink".into());
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let current_uid = unsafe { libc::geteuid() };
+        if parent_meta.uid() != current_uid {
+            return Err("SQLite database directory must be owned by the panel runtime user".into());
+        }
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+
+        match std::fs::symlink_metadata(database_path) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || !metadata.is_file() {
+                    return Err("SQLite database path must be a regular file, not a symlink".into());
+                }
+                if metadata.uid() != current_uid {
+                    return Err("SQLite database file must be owned by the panel runtime user".into());
+                }
+                std::fs::set_permissions(database_path, std::fs::Permissions::from_mode(0o600))?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = (parent, database_path, parent_meta);
+    }
+
+    Ok(())
+}
+
+fn secure_created_sqlite_database(
+    database_url: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let Some(database_path) = sqlite_database_path(database_url) else {
+        return Ok(());
+    };
+    let database_path = Path::new(database_path);
+    let metadata = std::fs::symlink_metadata(database_path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("SQLite database must be a regular file, not a symlink".into());
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let current_uid = unsafe { libc::geteuid() };
+        if metadata.uid() != current_uid {
+            return Err("SQLite database file is not owned by the panel runtime user".into());
+        }
+        std::fs::set_permissions(database_path, std::fs::Permissions::from_mode(0o600))?;
+    }
+
+    Ok(())
+}
+
+fn set_restrictive_process_umask() {
+    #[cfg(unix)]
+    unsafe {
+        libc::umask(0o077);
+    }
+}
+
 fn decode_master_key_value(
     variable: &str,
     raw_value: &str,
@@ -71,23 +228,20 @@ fn read_master_key_env(
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     dotenvy::dotenv().ok();
+    // Keep SQLite DB/journal files, temporary configs and other secrets private by default.
+    set_restrictive_process_umask();
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .init();
 
     let database_url = env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://data/amnezia-panel.db".into());
-    if let Some(path) = database_url.strip_prefix("sqlite://") {
-        if path != ":memory:" {
-            if let Some(parent) = Path::new(path).parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-    }
+    prepare_private_sqlite_database(&database_url)?;
 
     let options = SqliteConnectOptions::from_str(&database_url)?
         .create_if_missing(true)
         .foreign_keys(true);
     let pool = SqlitePoolOptions::new().max_connections(5).connect_with(options).await?;
+    secure_created_sqlite_database(&database_url)?;
     sqlx::migrate!("./migrations").run(&pool).await?;
     let recovered_operations = runtime::recover_interrupted_operations(&pool).await?;
     if recovered_operations > 0 {
