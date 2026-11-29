@@ -30,9 +30,12 @@ trap 'code=$?; echo "Installer failed at line ${LINENO} (exit ${code}). Check: j
 command -v systemctl >/dev/null || die "systemd is required."
 free_gb=$(df -Pm /opt | awk 'NR==2 {print int($4/1024)}')
 ram_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+BUILD_JOBS=$(nproc)
+(( ram_mb < 4096 && BUILD_JOBS > 2 )) && BUILD_JOBS=2
+(( ram_mb < 2500 )) && BUILD_JOBS=1
 (( free_gb >= 5 )) || die "Need at least 5 GB free disk space; found ${free_gb} GB."
 (( ram_mb >= 1500 )) || warn "Only ${ram_mb} MB RAM. Build may need swap; 2 GB+ is recommended."
-ok "Preflight: ${PRETTY_NAME:-$ID}, $(uname -m), ${free_gb} GB free, ${ram_mb} MB RAM."
+ok "Preflight: ${PRETTY_NAME:-$ID}, $(uname -m), ${free_gb} GB free, ${ram_mb} MB RAM, build jobs=${BUILD_JOBS}."
 
 export DEBIAN_FRONTEND=noninteractive
 info "Installing OS dependencies..."
@@ -98,7 +101,7 @@ git init -q "${tmp}/tools"
 git -C "${tmp}/tools" remote add origin https://github.com/amnezia-vpn/amneziawg-tools.git
 git -C "${tmp}/tools" fetch --depth 1 origin "$AWG_TOOLS_COMMIT"
 git -C "${tmp}/tools" checkout -q FETCH_HEAD
-make -C "${tmp}/tools/src" -j"$(nproc)"
+make -C "${tmp}/tools/src" -j"${BUILD_JOBS}"
 install -o root -g root -m 0755 "${tmp}/tools/src/wg" /usr/local/bin/awg
 install -o root -g root -m 0755 "${tmp}/tools/src/wg-quick/linux.bash" /usr/local/bin/awg-quick
 rm -rf "$tmp"
@@ -109,7 +112,7 @@ git init -q "${tmp}/awg-go"
 git -C "${tmp}/awg-go" remote add origin https://github.com/amnezia-vpn/amneziawg-go.git
 git -C "${tmp}/awg-go" fetch --depth 1 origin "$AWG_GO_COMMIT"
 git -C "${tmp}/awg-go" checkout -q FETCH_HEAD
-(cd "${tmp}/awg-go" && go mod download && go mod verify && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o "${tmp}/amneziawg-go" .)
+(cd "${tmp}/awg-go" && go mod download && go mod verify && GOMAXPROCS="${BUILD_JOBS}" CGO_ENABLED=0 go build -p "${BUILD_JOBS}" -trimpath -ldflags='-s -w' -o "${tmp}/amneziawg-go" .)
 install -o root -g root -m 0755 "${tmp}/amneziawg-go" /usr/local/bin/amneziawg-go
 rm -rf "$tmp"
 command -v modprobe >/dev/null 2>&1 && modprobe tun >/dev/null 2>&1 || true
@@ -129,10 +132,8 @@ else
 fi
 [[ -f "${APP}/backend/Cargo.toml" && -f "${APP}/web/package.json" ]] || die "Project structure is incomplete."
 
-ram_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
-jobs=$(nproc); (( ram_mb < 4096 && jobs > 2 )) && jobs=2; (( ram_mb < 2500 )) && jobs=1
-export CARGO_BUILD_JOBS="$jobs"
-info "Running Rust formatting, check, tests and release build (jobs=${jobs})..."
+export CARGO_BUILD_JOBS="${BUILD_JOBS}"
+info "Running Rust formatting, check, tests and release build (jobs=${BUILD_JOBS})..."
 (cd "${APP}/backend" && cargo fmt --all && cargo check && cargo test && cargo build --release)
 
 info "Building React frontend..."
