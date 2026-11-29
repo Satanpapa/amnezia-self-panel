@@ -1,5 +1,29 @@
 # Amnezia Panel
 
+## One-command VPS installation
+
+Supported target: Debian/Ubuntu with systemd, x86_64 or aarch64, at least 5 GB free disk space. The installer builds the Rust backend and React frontend, runs Rust checks/tests, installs pinned AmneziaWG tools and userspace backend, creates systemd services, and verifies the API, web UI and Nginx API proxy.
+
+Run as root:
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/Satanpapa/amnezia-self-panel/main/install.sh)
+```
+
+The panel is deliberately bound to loopback only. After installation, create an SSH tunnel from your PC:
+
+```bash
+ssh -L 8080:127.0.0.1:8080 root@YOUR_VPS_IP
+```
+
+Then open `http://127.0.0.1:8080` in your browser. To use another local port, set `PANEL_WEB_PORT=8081` before running the installer and use that port in the SSH command.
+
+**Live VPN changes are disabled by default.** The backend service runs as root so the Linux Host runtime can manage interfaces after an explicit opt-in. For a fresh installation only, set `ENABLE_HOST_MUTATIONS=true` before running the installer to enable start/stop and live peer changes. Review the security notes below first. On an existing installation the installer preserves `/etc/amnezia-panel/panel.env`, including its runtime flags, database and master key.
+
+The first administrator password must be 12–256 characters. Back up `WIREGUARD_MASTER_KEY` from `/etc/amnezia-panel/panel.env` securely: losing it makes encrypted VPN private keys unrecoverable. The installer does not configure a public HTTP/HTTPS listener; keep the panel behind the SSH tunnel unless you separately design and harden a TLS/access-control deployment.
+
+A successful API/UI health check confirms the panel services, not a working Internet VPN. After creating a profile and client, test native-client import, handshake and traffic from a separate device. The current client config is split-tunnel; full-tunnel NAT/forwarding, IPv6 routing and DNS leak tests are still outstanding. OpenVPN/Cloak records remain metadata-only.
+
 Self-hosted control plane with working Linux Host and Docker runtimes for WireGuard / AmneziaWG. OpenVPN and Cloak records are currently metadata-only; they do not have a live runtime or client configuration exporter.
 
 **Current stack**
