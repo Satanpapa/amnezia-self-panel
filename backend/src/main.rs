@@ -10,6 +10,32 @@ mod sqlite_permissions_tests {
     };
     use std::fs;
 
+    #[cfg(unix)]
+    #[test]
+    fn env_file_is_private_and_symlinks_are_rejected() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        use super::secure_dotenv_file;
+
+        let root = std::env::temp_dir()
+            .join(format!("amnezia-panel-env-permissions-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let env_file = root.join(".env");
+        fs::write(&env_file, "WIREGUARD_MASTER_KEY=deadbeef").unwrap();
+        fs::set_permissions(&env_file, fs::Permissions::from_mode(0o644)).unwrap();
+
+        secure_dotenv_file(&env_file).unwrap();
+        assert_eq!(fs::metadata(&env_file).unwrap().permissions().mode() & 0o777, 0o600);
+
+        let target = root.join("external.env");
+        fs::write(&target, "DO_NOT_READ=1").unwrap();
+        let link = root.join("linked.env");
+        symlink(&target, &link).unwrap();
+        assert!(secure_dotenv_file(&link).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "DO_NOT_READ=1");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn recognizes_sqlite_file_and_memory_urls() {
         assert_eq!(sqlite_database_path("sqlite://data/panel.db"), Some("data/panel.db"));
@@ -102,6 +128,29 @@ use crate::{
     runtime::{DockerRuntime, HostRuntime, PreviewRuntime, RuntimeAdapter},
     state::AppState,
 };
+
+fn secure_dotenv_file(path: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("The .env path must be a regular file, not a symlink".into());
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let current_uid = unsafe { libc::geteuid() };
+        if metadata.uid() != current_uid {
+            return Err("The .env file must be owned by the panel runtime user".into());
+        }
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+
+    Ok(())
+}
 
 fn sqlite_database_path(database_url: &str) -> Option<&str> {
     let path = database_url.strip_prefix("sqlite://")?;
@@ -239,9 +288,10 @@ fn read_master_key_env(
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    dotenvy::dotenv().ok();
-    // Keep SQLite DB/journal files, temporary configs and other secrets private by default.
+    // Restrict newly created files before loading any local secret-bearing configuration.
     set_restrictive_process_umask();
+    secure_dotenv_file(Path::new(".env"))?;
+    dotenvy::dotenv().ok();
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .init();
