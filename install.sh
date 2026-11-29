@@ -37,7 +37,7 @@ ok "Preflight: ${PRETTY_NAME:-$ID}, $(uname -m), ${free_gb} GB free, ${ram_mb} M
 export DEBIAN_FRONTEND=noninteractive
 info "Installing OS dependencies..."
 apt-get update
-apt-get install -y --no-install-recommends ca-certificates curl git openssl build-essential pkg-config libssl-dev libsqlite3-dev clang make iproute2 iptables wireguard-tools openresolv kmod nodejs npm python3 nginx
+apt-get install -y --no-install-recommends ca-certificates curl git openssl build-essential pkg-config libssl-dev libsqlite3-dev clang make iproute2 iptables wireguard-tools openresolv kmod python3 nginx
 apt-get install -y wireguard-go || warn "wireguard-go package unavailable; WireGuard will require its kernel module."
 if ss -H -ltn "sport = :${WEB_PORT}" | grep -q .; then
   die "Local web port ${WEB_PORT} is already in use. Set PANEL_WEB_PORT to another free port."
@@ -53,6 +53,8 @@ if (( node_major < 22 )); then
 fi
 node_major=$(node -p 'Number(process.versions.node.split(".")[0])')
 (( node_major >= 22 )) || die "Node.js 22+ required; found $(node --version)."
+command -v npm >/dev/null 2>&1 || die "npm was not installed with Node.js 22; reinstall the NodeSource nodejs package."
+npm --version >/dev/null || die "npm is present but cannot run."
 
 if ! command -v rustup >/dev/null 2>&1; then
   info "Installing Rust stable..."
