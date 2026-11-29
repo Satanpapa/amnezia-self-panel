@@ -38,15 +38,16 @@ BUILD_JOBS=$(nproc)
 ok "Preflight: ${PRETTY_NAME:-$ID}, $(uname -m), ${free_gb} GB free, ${ram_mb} MB RAM, build jobs=${BUILD_JOBS}."
 
 export DEBIAN_FRONTEND=noninteractive
-# Some VPS networks block outbound HTTP/80 while HTTPS/443 works. Ubuntu's
-# default mirrors use HTTP, so switch official Ubuntu archive hosts to HTTPS.
-info "Ensuring official Ubuntu APT mirrors use HTTPS..."
+# This VPS cannot complete TLS to the official Ubuntu archive, while the
+# OSUOSL Ubuntu mirror (including jammy-security) is reachable over HTTPS.
+# Keep APT signature verification enabled; only change the mirror endpoint.
+info "Switching official Ubuntu APT sources to the reachable OSUOSL HTTPS mirror..."
 for source_file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
   [[ -f "$source_file" ]] || continue
   sed -i \
-    -e 's#http://archive[.]ubuntu[.]com/#https://archive.ubuntu.com/#g' \
-    -e 's#http://security[.]ubuntu[.]com/#https://security.ubuntu.com/#g' \
-    -e 's#http://ports[.]ubuntu[.]com/#https://ports.ubuntu.com/#g' \
+    -e 's#https\?://archive[.]ubuntu[.]com/ubuntu/#https://ftp.osuosl.org/pub/ubuntu/#g' \
+    -e 's#https\?://security[.]ubuntu[.]com/ubuntu/#https://ftp.osuosl.org/pub/ubuntu/#g' \
+    -e 's#https\?://ports[.]ubuntu[.]com/ubuntu/#https://ftp.osuosl.org/pub/ubuntu/#g' \
     "$source_file"
 done
 info "Installing OS dependencies..."
