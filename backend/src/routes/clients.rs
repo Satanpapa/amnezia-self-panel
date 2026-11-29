@@ -136,8 +136,8 @@ pub async fn create(
         if protocol != "wireguard" && protocol != "amnezia-awg" {
             return Err((StatusCode::CONFLICT, "Live peer addition supports only WireGuard and AmneziaWG"));
         }
-        if runtime_status.mode != "host" || !runtime_status.can_manage_vpn {
-            return Err((StatusCode::SERVICE_UNAVAILABLE, "Live peer changes require an explicitly enabled Linux host runtime"));
+        if !matches!(runtime_status.mode, "host" | "docker") || !runtime_status.can_manage_vpn {
+            return Err((StatusCode::SERVICE_UNAVAILABLE, "Live peer changes require an explicitly enabled Host or Docker runtime"));
         }
         if runtime_operation.is_some() {
             return Err((StatusCode::CONFLICT, "Another VPN runtime operation is in progress; retry after it finishes"));
@@ -683,8 +683,8 @@ pub async fn disable(
             return Err((StatusCode::CONFLICT, "Live revocation supports only WireGuard and AmneziaWG"));
         }
         let runtime_status = state.runtime.status().await;
-        if runtime_status.mode != "host" || !runtime_status.can_manage_vpn {
-            return Err((StatusCode::SERVICE_UNAVAILABLE, "Live peer changes require an explicitly enabled Linux host runtime"));
+        if !matches!(runtime_status.mode, "host" | "docker") || !runtime_status.can_manage_vpn {
+            return Err((StatusCode::SERVICE_UNAVAILABLE, "Live peer changes require an explicitly enabled Host or Docker runtime"));
         }
         let public_key: Option<String> = sqlx::Row::try_get(&existing, "wireguard_public_key")
             .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error"))?;
