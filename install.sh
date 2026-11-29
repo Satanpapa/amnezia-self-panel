@@ -41,14 +41,14 @@ export DEBIAN_FRONTEND=noninteractive
 # Some VPS networks block outbound HTTP/80 while HTTPS/443 works. Ubuntu's
 # default mirrors use HTTP, so switch official Ubuntu archive hosts to HTTPS.
 info "Ensuring official Ubuntu APT mirrors use HTTPS..."
-if [[ -f /etc/apt/sources.list ]]; then
-  sed -i -E 's#http://(archive\\.ubuntu\\.com|security\\.ubuntu\\.com|ports\\.ubuntu\\.com)(/|:)#https://\\1\\2#g' /etc/apt/sources.list
-fi
-if [[ -d /etc/apt/sources.list.d ]]; then
-  while IFS= read -r -d '' source_file; do
-    sed -i -E 's#http://(archive\\.ubuntu\\.com|security\\.ubuntu\\.com|ports\\.ubuntu\\.com)(/|:)#https://\\1\\2#g' "$source_file"
-  done < <(find /etc/apt/sources.list.d -maxdepth 1 -type f \\( -name '*.list' -o -name '*.sources' \\) -print0)
-fi
+for source_file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+  [[ -f "$source_file" ]] || continue
+  sed -i \
+    -e 's#http://archive[.]ubuntu[.]com/#https://archive.ubuntu.com/#g' \
+    -e 's#http://security[.]ubuntu[.]com/#https://security.ubuntu.com/#g' \
+    -e 's#http://ports[.]ubuntu[.]com/#https://ports.ubuntu.com/#g' \
+    "$source_file"
+done
 info "Installing OS dependencies..."
 apt-get update
 apt-get install -y --no-install-recommends ca-certificates curl git openssl build-essential pkg-config libssl-dev libsqlite3-dev clang make iproute2 iptables wireguard-tools openresolv kmod python3 nginx
