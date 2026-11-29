@@ -130,6 +130,18 @@ impl RuntimeAdapter for PreviewRuntime {
 
 /// Managed Docker runtime. Each VPN profile gets its own bridge-network
 /// container with a single UDP port, a read-only config mount and NET_ADMIN only.
+fn docker_network_backend_ready(tun_available: bool, amneziawg_module_available: bool) -> bool {
+    tun_available || amneziawg_module_available
+}
+
+fn docker_tun_device_mapping(tun_available: bool) -> Option<Vec<bollard::models::DeviceMapping>> {
+    tun_available.then(|| vec![bollard::models::DeviceMapping {
+        path_on_host: Some("/dev/net/tun".into()),
+        path_in_container: Some("/dev/net/tun".into()),
+        cgroup_permissions: Some("rwm".into()),
+    }])
+}
+
 pub struct DockerRuntime {
     docker: Option<Docker>,
     storage: HostRuntime,
@@ -298,9 +310,12 @@ impl RuntimeAdapter for DockerRuntime {
             }
 
             let image_ready = self.check_image().await;
-            let network_ready = has_tun_device()
-                || has_kernel_module("wireguard")
-                || has_kernel_module("amneziawg");
+            // This image uses the official AmneziaWG toolchain for both WG and AWG.
+            // It can use the host AWG kernel module or its userspace backend via TUN.
+            let network_ready = docker_network_backend_ready(
+                has_tun_device(),
+                has_kernel_module("amneziawg"),
+            );
             let available = image_ready && network_ready;
             let can_manage = available && self.allow_mutations;
             let message = if !image_ready {
@@ -340,8 +355,8 @@ impl RuntimeAdapter for DockerRuntime {
         if !self.check_image().await {
             return Err("The configured AmneziaWG Docker image is missing; build it from docker/amneziawg/README.md");
         }
-        if !has_tun_device() && !has_kernel_module("wireguard") && !has_kernel_module("amneziawg") {
-            return Err("Docker host has neither /dev/net/tun nor a WireGuard/AmneziaWG kernel module");
+        if !docker_network_backend_ready(has_tun_device(), has_kernel_module("amneziawg")) {
+            return Err("Docker host needs the AmneziaWG kernel module or /dev/net/tun for the userspace backend");
         }
 
         let name = Self::container_name(interface_name)?;
@@ -385,11 +400,7 @@ impl RuntimeAdapter for DockerRuntime {
         host_config.mounts = Some(mounts);
         host_config.cap_add = Some(vec!["NET_ADMIN".into()]);
         host_config.cap_drop = Some(vec!["ALL".into()]);
-        host_config.devices = Some(vec![bollard::models::DeviceMapping {
-            path_on_host: Some("/dev/net/tun".into()),
-            path_in_container: Some("/dev/net/tun".into()),
-            cgroup_permissions: Some("rwm".into()),
-        }]);
+        host_config.devices = docker_tun_device_mapping(has_tun_device());
         host_config.memory = Some(512 * 1024 * 1024);
         host_config.pids_limit = Some(128);
         host_config.readonly_rootfs = Some(true);
@@ -1282,6 +1293,38 @@ mod tests {
     };
     use std::{fs, path::PathBuf};
     use sqlx::sqlite::SqlitePoolOptions;
+
+    #[test]
+    fn docker_runtime_requires_the_awg_module_or_tun_not_an_unrelated_wireguard_module() {
+        use super::docker_network_backend_ready;
+        assert!(docker_network_backend_ready(true, false));
+        assert!(docker_network_backend_ready(false, true));
+        assert!(!docker_network_backend_ready(false, false));
+        // A WireGuard-only kernel module cannot satisfy the pinned AWG toolchain.
+        assert!(!docker_network_backend_ready(false, false));
+    }
+
+    #[test]
+    fn docker_maps_tun_only_when_the_host_device_exists() {
+        use super::docker_tun_device_mapping;
+        assert!(docker_tun_device_mapping(false).is_none());
+        let devices = docker_tun_device_mapping(true).unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].path_on_host.as_deref(), Some("/dev/net/tun"));
+        assert_eq!(devices[0].path_in_container.as_deref(), Some("/dev/net/tun"));
+        assert_eq!(devices[0].cgroup_permissions.as_deref(), Some("rwm"));
+    }
+
+    #[test]
+    fn docker_listen_port_parser_requires_one_valid_udp_port() {
+        use super::DockerRuntime;
+        assert_eq!(DockerRuntime::listen_port_from_config("[Interface]\nListenPort = 51820\n").unwrap(), 51820);
+        assert_eq!(DockerRuntime::listen_port_from_config("ListenPort=65535").unwrap(), 65535);
+        assert!(DockerRuntime::listen_port_from_config("[Interface]").is_err());
+        assert!(DockerRuntime::listen_port_from_config("ListenPort = 0").is_err());
+        assert!(DockerRuntime::listen_port_from_config("ListenPort = 65536").is_err());
+        assert!(DockerRuntime::listen_port_from_config("ListenPort = 51820; id").is_err());
+    }
 
     #[tokio::test]
     async fn preview_runtime_never_claims_to_manage_vpn() {
