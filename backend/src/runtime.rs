@@ -672,7 +672,7 @@ impl RuntimeAdapter for DockerRuntime {
             // logs, or a host bind mount. The container creates a mode-0600
             // temporary file on its private /run tmpfs and removes it on exit.
             let payload = Zeroizing::new(format!(
-                "{}\\n",
+                "{}\n",
                 base64::engine::general_purpose::STANDARD.encode(&*secret)
             ));
             let script = "umask 077; key_file=\"$(mktemp /run/amnezia-panel-psk.XXXXXX)\" || exit 1; trap 'rm -f \"$key_file\"' EXIT; cat > \"$key_file\" || exit 1; /usr/bin/wg set \"$1\" peer \"$2\" preshared-key \"$key_file\" allowed-ips \"$3\"";
