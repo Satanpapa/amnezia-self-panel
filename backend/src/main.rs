@@ -8,7 +8,7 @@ mod sqlite_permissions_tests {
     use super::{
         prepare_private_sqlite_database, secure_created_sqlite_database, sqlite_database_path,
     };
-    use std::{fs, path::PathBuf};
+    use std::fs;
 
     #[test]
     fn recognizes_sqlite_file_and_memory_urls() {
