@@ -19,7 +19,7 @@ Self-hosted control plane with working Linux Host and Docker runtimes for WireGu
 - [x] GitHub Actions: Rust `cargo check` + `cargo test`, frontend production build.
 - [x] Preview data model for protocol containers and clients.
 - [x] Database-level trigger guards against duplicate client IP allocation during concurrent creates.
-- [x] Container/client CRUD foundations, IPv4 allocation and one-time subscription token issuance (preview only).
+- [x] Container/client CRUD, IPv4 allocation, one-time Bearer token issuance/rotation and client config export in the enabled Host/Docker WG/AWG runtimes.
 - [x] Reject overlapping IPv4 address pools for newly created VPN records.
 - [x] Enforce transport compatibility in API and UI: WireGuard / AmneziaWG use UDP; OpenVPN over Cloak uses TCP.
 - [x] Generate Curve25519 keypairs for WireGuard-compatible server profiles and clients; encrypt both private keys at rest with ChaCha20-Poly1305.
@@ -41,7 +41,7 @@ Self-hosted control plane with working Linux Host and Docker runtimes for WireGu
 - [x] Authenticated server start/stop API and dashboard controls, with a separate DB runtime-operation lock and audit events.
 - [x] Startup recovery marks interrupted start/stop operations as requiring cleanup; host stop is idempotent when the interface/config have already disappeared.
 - [x] Read-only live peer stats from `wg/awg show <interface> dump` in Host mode and bounded Docker exec in Docker mode; only public keys/IPs/handshake/RX/TX are exposed, while endpoint and preshared-key columns are discarded.
-- [x] Clients UI shows live RX/TX and latest handshake, automatically refreshed every 15 seconds for running host-mode profiles.
+- [x] Clients UI shows live RX/TX and latest handshake, automatically refreshed every 15 seconds for running Host or Docker profiles.
 - [x] Overview aggregates live peer RX/TX counters across running Host and Docker profiles.
 - [x] Client creation while stopped is persisted for the next start; live WireGuard / AmneziaWG peer addition and revocation are serialized with the shared per-profile runtime-operation lock.
 - [x] Authenticated one-time `POST /api/containers/:id/awg-header-protection-key` endpoint and dashboard status/button.
@@ -52,7 +52,15 @@ Self-hosted control plane with working Linux Host and Docker runtimes for WireGu
 - [x] Background expiration cleanup every 30 seconds in explicitly enabled Host or Docker mode; it verifies the interface/container, removes expired peers, updates client state and records a system audit event.
 - [x] Cumulative per-client RX+TX traffic accounting with persisted counter snapshots and counter-reset handling.
 - [x] Automatic traffic-quota enforcement in the 30-second Host / Docker policy worker; zero means unlimited and reached quotas remove the live peer.
-- [ ] Profile-wide hot reload and subscription URLs.
+- [ ] Profile-wide hot reload for AWG settings without stop/start.
+- [ ] True recurring subscription URLs with automatic client refresh; current Bearer endpoints return a config only when explicitly requested.
+- [ ] End-to-end import fixtures for .conf, vpn:// and QR in the official Amnezia clients.
+- [ ] Full-tunnel Internet gateway: IP forwarding, NAT/firewall policy, IPv6 routing and DNS leak tests.
+- [ ] Real OpenVPN and OpenVPN-over-Cloak runtimes, credentials and config exports; current records are metadata-only.
+- [ ] Encrypted backups and safe Docker image updates with rollback.
+- [ ] Installer/CLI, Docker Compose deployment and automated TLS/ACME setup.
+- [ ] Reproducible dependency lockfiles (Cargo.lock and package-lock.json) and locked CI installs.
+- [ ] CSRF token strategy, multi-admin/roles, password reset and end-to-end security tests.
 
 ## Run locally
 
