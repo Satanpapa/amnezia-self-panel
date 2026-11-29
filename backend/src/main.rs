@@ -102,7 +102,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     reconcile_running_host_interfaces(&state).await?;
 
     // Expired peers are revoked without requiring an administrator browser session.
-    // The reaper runs only in explicitly enabled Linux host-runtime mode.
+    // The reaper runs only in explicitly enabled Host or Docker runtime mode.
     let expiry_state = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(30));
