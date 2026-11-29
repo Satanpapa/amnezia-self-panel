@@ -360,6 +360,23 @@ pub async fn create(
         Ok(value) => value,
         Err(error) => {
             if live_apply {
+                // Commit errors can have an ambiguous outcome. Disable a row if
+                // SQLite did commit it, and always make a best-effort lock release.
+                let _ = sqlx::query(
+                    "UPDATE clients SET enabled = 0 WHERE id = ? AND container_id = ?"
+                ).bind(&id).bind(&container_id).execute(&state.pool).await;
+                let release = sqlx::query(
+                    "UPDATE protocol_containers SET runtime_operation = NULL WHERE id = ? AND status = 'running' AND runtime_operation = 'sync'"
+                ).bind(&container_id).execute(&state.pool).await;
+                if let Err(release_error) = release {
+                    tracing::error!(container_id = %container_id, "Could not release failed live client creation lock: {release_error}");
+                }
+            }
+            return Err(error);
+        }
+    };
+
+    if live_apply {
         let live_result: Result<(), (StatusCode, &'static str)> = async {
             let public_key = item.wireguard_public_key.as_deref()
                 .or(public_key.as_deref())
