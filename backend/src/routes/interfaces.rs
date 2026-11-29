@@ -342,8 +342,8 @@ pub async fn peer_stats(
         return Err((StatusCode::BAD_REQUEST, "Peer statistics are available only for WireGuard and AmneziaWG"));
     }
     let runtime_status = state.runtime.status().await;
-    if runtime_status.mode != "host" {
-        return Err((StatusCode::SERVICE_UNAVAILABLE, "Live peer statistics require RUNTIME_MODE=host"));
+    if !matches!(runtime_status.mode, "host" | "docker") {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "Live peer statistics require RUNTIME_MODE=host or docker"));
     }
     let interface_name = interface_name_for_profile(&protocol, &container_id)
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Could not derive interface name"))?;
@@ -415,7 +415,7 @@ pub async fn peer_stats(
 /// This is independent of the browser UI and runs from the backend scheduler.
 pub async fn reap_expired_peers_once(state: &AppState) -> usize {
     let runtime_status = state.runtime.status().await;
-    if runtime_status.mode != "host" || !runtime_status.can_manage_vpn {
+    if !matches!(runtime_status.mode, "host" | "docker") || !runtime_status.can_manage_vpn {
         return 0;
     }
 
