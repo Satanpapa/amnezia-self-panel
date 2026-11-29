@@ -37,7 +37,7 @@ ok "Preflight: ${PRETTY_NAME:-$ID}, $(uname -m), ${free_gb} GB free, ${ram_mb} M
 export DEBIAN_FRONTEND=noninteractive
 info "Installing OS dependencies..."
 apt-get update
-apt-get install -y --no-install-recommends ca-certificates curl git openssl build-essential pkg-config libssl-dev libsqlite3-dev clang make iproute2 iptables wireguard-tools openresolv kmod nodejs npm python3 nginx
+apt-get install -y --no-install-recommends ca-certificates curl git openssl build-essential pkg-config libssl-dev libsqlite3-dev clang make iproute2 iptables wireguard-tools wireguard-go openresolv kmod nodejs npm python3 nginx
 if ss -H -ltn "sport = :${WEB_PORT}" | grep -q .; then
   die "Local web port ${WEB_PORT} is already in use. Set PANEL_WEB_PORT to another free port."
 fi
@@ -233,7 +233,25 @@ for binary in ip wg wg-quick awg awg-quick amneziawg-go; do
   command -v "$binary" >/dev/null 2>&1 && printf '  [OK] %s\n' "$binary" || printf '  [MISSING] %s\n' "$binary"
 done
 [[ -c /dev/net/tun ]] && printf '  [OK] /dev/net/tun\n' || printf '  [MISSING] /dev/net/tun — ask VPS provider to enable TUN\n'
-grep -q '^HOST_RUNTIME_ALLOW_MUTATIONS=true$' "$ENV_FILE" && warn "Live VPN changes are enabled; the backend runs as root." || warn "Live VPN changes remain disabled. Enable only after reviewing host prerequisites."
+[[ -x /usr/bin/wireguard-go ]] && printf '  [OK] wireguard-go userspace fallback\n' || printf '  [MISSING] wireguard-go userspace fallback\n'
+[[ -d /sys/module/wireguard ]] && printf '  [OK] WireGuard kernel module\n' || printf '  [INFO] WireGuard kernel module not loaded\n'
+[[ -d /sys/module/amneziawg ]] && printf '  [OK] AmneziaWG kernel module\n' || printf '  [INFO] AmneziaWG kernel module not loaded; userspace + TUN can be used\n'
+cap_hex=$(awk '/CapEff:/ {print $2}' /proc/self/status)
+if [[ -n "$cap_hex" ]] && (( (16#$cap_hex & (1 << 12)) != 0 )); then
+  printf '  [OK] CAP_NET_ADMIN in installer process\n'
+else
+  printf '  [MISSING] CAP_NET_ADMIN in installer process\n'
+fi
+grep -q '^HOST_RUNTIME_ALLOW_MUTATIONS=true "$ENV_FILE" && warn "Live VPN changes are enabled; the backend runs as root." || warn "Live VPN changes remain disabled. Enable only after reviewing host prerequisites."
+
+host_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+printf '\n\033[1;32mAmnezia Panel installed.\033[0m\n'
+printf 'Open a secure SSH tunnel from your PC:\n  ssh -L %s:127.0.0.1:%s root@%s\n' "$WEB_PORT" "$WEB_PORT" "${host_ip:-VPS_IP}"
+printf 'Then open: http://127.0.0.1:%s\n' "$WEB_PORT"
+printf '\nFirst launch: create admin password in browser (12–256 characters).\n'
+printf 'API logs: journalctl -u amnezia-panel -f\nConfig: %s (root-only; back up WIREGUARD_MASTER_KEY securely)\n' "$ENV_FILE"
+printf '\nAPI/UI health does not prove an end-to-end VPN tunnel. Create a profile and client, then test import, handshake and traffic from a separate device.\n'
+ "$ENV_FILE" && warn "Live VPN changes are enabled; the backend runs as root." || warn "Live VPN changes remain disabled. Enable only after reviewing host prerequisites."
 
 host_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
 printf '\n\033[1;32mAmnezia Panel installed.\033[0m\n'
