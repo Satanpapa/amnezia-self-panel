@@ -934,10 +934,37 @@ impl HostRuntime {
         interface_name: &str,
         secret: &[u8; 32],
     ) -> Result<TemporarySecretFile, &'static str> {
-        let config_path = self.config_path(interface_name)?;
-        let directory = config_path.parent()
-            .ok_or("Could not resolve protected VPN config directory")?;
-        let path = directory.join(format!(".{interface_name}-psk-{}.key", uuid::Uuid::new_v4()));
+        let directory = Path::new("/run/amnezia-panel/secrets");
+        self.write_temporary_preshared_key_at(directory, interface_name, secret)
+    }
+
+    fn write_temporary_preshared_key_at(
+        &self,
+        directory: &Path,
+        interface_name: &str,
+        secret: &[u8; 32],
+    ) -> Result<TemporarySecretFile, &'static str> {
+        validate_interface_name(interface_name)?;
+        fs::create_dir_all(directory)
+            .map_err(|_| "Could not create the temporary VPN secret directory")?;
+        let metadata = fs::symlink_metadata(directory)
+            .map_err(|_| "Could not inspect the temporary VPN secret directory")?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err("Temporary VPN secret path must be a real directory, not a symlink");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
+                .map_err(|_| "Could not restrict temporary VPN secret directory permissions")?;
+        }
+        let directory = fs::canonicalize(directory)
+            .map_err(|_| "Could not resolve the temporary VPN secret directory")?;
+        if !trusted_runtime_directory(&directory) {
+            return Err("Temporary VPN secret directory must be owned by the runtime user and have trusted, non-writable parent directories");
+        }
+
+        let path = directory.join(format!("{interface_name}-psk-{}.key", uuid::Uuid::new_v4()));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -1643,7 +1670,7 @@ mod tests {
             allow_mutations: true,
         };
         let secret = [0x5a_u8; 32];
-        let file = runtime.write_temporary_preshared_key("awgabcdef1234", &secret).unwrap();
+        let file = runtime.write_temporary_preshared_key_at(&directory, "awgabcdef1234", &secret).unwrap();
         let path = file.path.clone();
         let contents = fs::read_to_string(&path).unwrap();
         assert_eq!(
