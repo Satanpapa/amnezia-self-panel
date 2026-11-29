@@ -37,7 +37,8 @@ ok "Preflight: ${PRETTY_NAME:-$ID}, $(uname -m), ${free_gb} GB free, ${ram_mb} M
 export DEBIAN_FRONTEND=noninteractive
 info "Installing OS dependencies..."
 apt-get update
-apt-get install -y --no-install-recommends ca-certificates curl git openssl build-essential pkg-config libssl-dev libsqlite3-dev clang make iproute2 iptables wireguard-tools wireguard-go openresolv kmod nodejs npm python3 nginx
+apt-get install -y --no-install-recommends ca-certificates curl git openssl build-essential pkg-config libssl-dev libsqlite3-dev clang make iproute2 iptables wireguard-tools openresolv kmod nodejs npm python3 nginx
+apt-get install -y wireguard-go || warn "wireguard-go package unavailable; WireGuard will require its kernel module."
 if ss -H -ltn "sport = :${WEB_PORT}" | grep -q .; then
   die "Local web port ${WEB_PORT} is already in use. Set PANEL_WEB_PORT to another free port."
 fi
