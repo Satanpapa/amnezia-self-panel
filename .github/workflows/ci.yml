@@ -16,6 +16,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check installer shell syntax
         run: bash -n install.sh
+      - name: Ensure installer provisions required Rust formatter
+        run: grep -Fq 'rustup component add rustfmt --toolchain stable' install.sh
 
   rust:
     name: Rust backend
