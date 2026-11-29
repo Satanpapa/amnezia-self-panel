@@ -17,7 +17,7 @@ mod master_key_env_tests {
     fn master_key_values_must_be_exactly_32_bytes_of_hex() {
         let valid = "ab".repeat(32);
         let decoded = decode_master_key_value("WIREGUARD_MASTER_KEY", &valid).unwrap().unwrap();
-        assert_eq!(&**decoded, &[0xab_u8; 32]);
+        assert_eq!(&*decoded, &[0xab_u8; 32]);
         assert!(decode_master_key_value("WIREGUARD_MASTER_KEY", &"a".repeat(63)).is_err());
         assert!(decode_master_key_value("WIREGUARD_MASTER_KEY", &"zz".repeat(32)).is_err());
     }
