@@ -9,6 +9,14 @@ permissions:
   contents: read
 
 jobs:
+  installer:
+    name: VPS installer syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check installer shell syntax
+        run: bash -n install.sh
+
   rust:
     name: Rust backend
     runs-on: ubuntu-latest
