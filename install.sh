@@ -78,6 +78,8 @@ fi
 [[ -r /root/.cargo/env ]] && . /root/.cargo/env
 rustup toolchain install stable --profile minimal
 rustup default stable
+info "Installing Rust formatter required by cargo fmt..."
+rustup component add rustfmt --toolchain stable
 rust_version=$(rustc --version | awk '{print $2}')
 [[ "$(printf '%s\n' 1.85.0 "$rust_version" | sort -V | head -n1)" == 1.85.0 ]] || die "Rust 1.85+ required; found ${rust_version}."
 
