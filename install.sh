@@ -49,6 +49,16 @@ fi
 
 node_major=$(node -p 'Number(process.versions.node.split(".")[0])' 2>/dev/null || echo 0)
 if (( node_major < 22 )); then
+  # Ubuntu 22.04's libnode-dev 12.x owns common.gypi, which conflicts with
+  # the NodeSource nodejs 22 package during dpkg unpack.
+  if dpkg-query -W -f='${db:Status-Status}' libnode-dev 2>/dev/null | grep -qx installed; then
+    info "Removing Ubuntu libnode-dev package that conflicts with NodeSource Node.js..."
+    apt-get remove -y libnode-dev
+  fi
+  if dpkg-query -W -f='${db:Status-Status}' nodejs-doc 2>/dev/null | grep -qx installed; then
+    info "Removing Ubuntu nodejs-doc package before NodeSource upgrade..."
+    apt-get remove -y nodejs-doc
+  fi
   info "Installing Node.js 22..."
   curl -fsSL https://deb.nodesource.com/setup_22.x -o /tmp/amnezia-nodesource.sh
   bash /tmp/amnezia-nodesource.sh
